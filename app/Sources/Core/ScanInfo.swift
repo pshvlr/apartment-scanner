@@ -2,7 +2,7 @@ import Foundation
 
 /// Вміст scan.json: якість і положення камери для кожного фото.
 struct ScanInfo: Codable {
-    struct Photo: Codable {
+    struct Photo: Codable, Equatable {
         var file: String
         var width: Int
         var height: Int
