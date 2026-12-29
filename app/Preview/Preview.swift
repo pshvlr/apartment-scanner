@@ -10,7 +10,7 @@ struct PreviewApp: App {
     @StateObject private var store = Demo.store()
     private let screen = ProcessInfo.processInfo.environment["SCREEN"] ?? "home"
 
-    var body: some Scene {
+    var body: some SwiftUI.Scene {
         WindowGroup {
             Group {
                 switch screen {
