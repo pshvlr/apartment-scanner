@@ -1,0 +1,17 @@
+name: Screens in the simulator
+on:
+  push:
+    paths: ['app/Preview/**', 'app/preview.sh', 'app/Sources/App/**', 'viewer/index.html', '.github/workflows/preview.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: preview-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  screens:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: app/preview.sh
