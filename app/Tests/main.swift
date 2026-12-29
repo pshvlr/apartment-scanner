@@ -138,7 +138,7 @@ if var m = small {
     }
     let before = (0..<ghostly.triangleCount).filter {
         let c = ghostly.face($0).center
-        return abs(c.x * cos(turn) + c.z * sin(turn) - 4) < 0.02
+        return abs(c.x * cos(turn) + c.z * sin(turn) - 4) < 0.02 && ghostly.faceClasses[$0] == 1
     }.count
     check(ghosts > 50 && left < ghostWall.triangleCount - ghosts / 2, "відображення прибрано: було \(ghosts)")
     check(left >= others, "видиме крізь двері лишилось: \(left) з \(others)")
