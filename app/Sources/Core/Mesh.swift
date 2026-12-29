@@ -132,7 +132,9 @@ struct Mesh {
         out.append(old.filtered { !mine.contains(old.patch($0)) })
         return out
     }
+}
 
+extension Mesh {
     // MARK: Файл
 
     private static let magic: UInt32 = 0x4853_4D41
