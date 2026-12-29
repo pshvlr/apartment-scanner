@@ -22,7 +22,7 @@ button:disabled{opacity:.45;cursor:default}
 main{flex:1;position:relative;min-height:0}
 canvas{display:block;width:100%;height:100%;touch-action:none}
 #say{position:absolute;left:16px;right:16px;top:12px;margin:0;pointer-events:none;font-weight:500;text-shadow:0 1px 4px var(--deep)}
-#tag{position:absolute;transform:translate(-50%,-140%);background:var(--mark);color:#1b2333;font-weight:700;padding:2px 8px;border-radius:4px;pointer-events:none;white-space:nowrap}
+.tag{position:absolute;transform:translate(-50%,-140%);background:var(--mark);color:#1b2333;font-weight:700;padding:2px 8px;border-radius:4px;pointer-events:none;white-space:nowrap}
 footer{background:var(--deep);padding:10px 16px 14px;display:grid;gap:10px}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .group{display:flex}.group button{border-radius:0;margin-left:-1.5px}.group button:first-child{border-radius:4px 0 0 4px;margin:0}.group button:last-child{border-radius:0 4px 4px 0}
@@ -42,7 +42,9 @@ dt{color:var(--soft);font-size:14px}dd{margin:0;font-weight:700;font-variant-num
 </header>
 <main id="stage">
   <p id="say" role="status">Завантажую 3D…</p>
-  <div id="tag" hidden></div>
+  <div id="tag" class="tag" hidden></div>
+  <div id="wide" class="tag" hidden></div>
+  <div id="deep" class="tag" hidden></div>
 </main>
 <footer>
   <div class="row">
@@ -56,6 +58,7 @@ dt{color:var(--soft);font-size:14px}dd{margin:0;font-weight:700;font-variant-num
       <button id="view-plan" data-view="plan" aria-pressed="false">План</button>
     </div>
     <button id="measure" aria-pressed="false">Виміряти</button>
+    <button id="only" aria-pressed="true" hidden>Лише кімната</button>
     <label class="cut" for="cut"><span id="cutname">Зріз</span><input id="cut" type="range" min="0.1" max="3" step="0.05" value="2"></label>
   </div>
   <dl id="facts"></dl>
@@ -90,9 +93,13 @@ pan.enableRotate = false;
 pan.mouseButtons.LEFT = THREE.MOUSE.PAN;
 pan.touches.ONE = THREE.TOUCH.PAN;
 const clip = new THREE.Plane(new THREE.Vector3(0, -1, 0), 100);
+// Ще чотири площини відрізають усе за стінами кімнати: коридор у дверях і «кімнату» в дзеркалі.
+const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([x, z]) => new THREE.Plane(new THREE.Vector3(x, 0, z), 1e4));
+const cuts = [clip, ...sides];
 
 const root = new THREE.Group(); scene.add(root);
 const ruler = new THREE.Group(); scene.add(ruler);
+const outline = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#ffd45e', depthTest: false })); outline.renderOrder = 8; outline.visible = false; scene.add(outline);
 let mesh = null, solid = null, wires = null, photoGroup = null, look = 'poly', view = 'orbit', measuring = false, points = [], job = 0;
 
 // ---------- читання файлу ----------
@@ -146,9 +153,51 @@ async function openFile(file) {
 
 // ---------- виміри сітки ----------
 
+/**
+ * Шукає напрямок стін і чотири стіни прямокутної кімнати. Полігони лідара дивляться всередину кімнати,
+ * тож для кожної сторони беремо площину, де найбільше площі з потрібним напрямком.
+ * box = null, коли це не одна прямокутна кімната.
+ */
+function findRoom({ positions: P, tris }) {
+  const n = tris.length / 3, S = new Float32Array(n), N = new Float32Array(n * 3), M = new Float32Array(n * 2);
+  let re = 0, im = 0, ceiling = 0;
+  for (let f = 0; f < n; f++) {
+    const a = tris[f * 3] * 3, b = tris[f * 3 + 1] * 3, c = tris[f * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx, l = Math.hypot(x, y, z);
+    if (!l) continue;
+    S[f] = l / 2; N.set([x / l, y / l, z / l], f * 3); M.set([(P[a] + P[b] + P[c]) / 3, (P[a + 2] + P[b + 2] + P[c + 2]) / 3], f * 2);
+    if (y / l < -0.9 && P[a + 1] > 0) ceiling += l / 2;
+    if (Math.abs(y / l) < 0.2) { const t = 4 * Math.atan2(z, x); re += S[f] * Math.cos(t); im += S[f] * Math.sin(t); }
+  }
+  const angle = Math.atan2(im, re) / 4, axes = [[Math.cos(angle), Math.sin(angle)], [-Math.sin(angle), Math.cos(angle)]];
+  const side = (axis, sign) => {
+    const bins = new Map(), hits = [];
+    for (let f = 0; f < n; f++) {
+      if (!S[f] || (N[f * 3] * axis[0] + N[f * 3 + 2] * axis[1]) * sign < 0.95) continue;
+      const o = M[f * 2] * axis[0] + M[f * 2 + 1] * axis[1], k = Math.round(o / 0.04);
+      hits.push([o, S[f]]); bins.set(k, (bins.get(k) || 0) + S[f]);
+    }
+    let top = null, most = 0;
+    for (const k of bins.keys()) { const v = (bins.get(k - 1) || 0) + bins.get(k) + (bins.get(k + 1) || 0); if (v > most) { most = v; top = k * 0.04; } }
+    if (most < 1) return null;
+    const near = hits.filter(h => Math.abs(h[0] - top) < 0.06), w = near.reduce((s, h) => s + h[1], 0);
+    return near.reduce((s, h) => s + h[0] * h[1], 0) / w;
+  };
+  const [x0, x1, z0, z1] = [side(axes[0], 1), side(axes[0], -1), side(axes[1], 1), side(axes[1], -1)];
+  if ([x0, x1, z0, z1].includes(null) || x1 - x0 < 0.8 || z1 - z0 < 0.8) return { angle, box: null };
+  const area = (x1 - x0) * (z1 - z0);
+  return { angle, box: area > ceiling * 0.7 && area < ceiling * 1.6 ? { x0, x1, z0, z1, area } : null };
+}
+
 function survey({ positions: P, tris, kinds }) {
+  const room = findRoom({ positions: P, tris }), ca = Math.cos(room.angle), sa = Math.sin(room.angle);
+  // Габарити вже в повернутих осях, де стіни йдуть уздовж X і Z.
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < P.length; i++) { const a = i % 3; if (P[i] < lo[a]) lo[a] = P[i]; if (P[i] > hi[a]) hi[a] = P[i]; }
+  for (let i = 0; i < P.length; i += 3) {
+    const q = [P[i] * ca + P[i + 2] * sa, P[i + 1], P[i + 2] * ca - P[i] * sa];
+    for (let a = 0; a < 3; a++) { if (q[a] < lo[a]) lo[a] = q[a]; if (q[a] > hi[a]) hi[a] = q[a]; }
+  }
   // Рівень підлоги і стелі: висота, на якій лежить найбільше площі цього класу.
   const bins = { 2: new Map(), 3: new Map() };
   let floorArea = 0;
@@ -162,7 +211,7 @@ function survey({ positions: P, tris, kinds }) {
   }
   const level = m => { let best = null; for (const c of m.values()) if (!best || c[0] > best[0]) best = c; return best && best[0] > 0.5 ? best[1] / best[0] : null; };
   const floor = level(bins[2]), ceiling = level(bins[3]);
-  return { lo, hi, floorArea, base: floor ?? lo[1], height: floor !== null && ceiling !== null ? ceiling - floor : null };
+  return { lo, hi, floorArea, angle: room.angle, box: room.box, base: floor ?? lo[1], height: floor !== null && ceiling !== null ? ceiling - floor : null };
 }
 
 // ---------- сцена ----------
@@ -186,10 +235,13 @@ function show(data, name, info) {
   const colors = new Float32Array(n * 9);
   for (let f = 0; f < n; f++) { const c = COLORS[data.kinds[f]]; for (let j = 0; j < 3; j++) colors.set([c.r, c.g, c.b], f * 9 + j * 3); }
   g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  solid = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, clippingPlanes: [clip], polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+  solid = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, clippingPlanes: cuts, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
   const wg = new THREE.BufferGeometry(); wg.setAttribute('position', g.getAttribute('position'));
-  wires = new THREE.Mesh(wg, new THREE.MeshBasicMaterial({ color: '#143a7a', wireframe: true, transparent: true, opacity: 0.55, clippingPlanes: [clip] }));
-  root.add(solid, wires);
+  wires = new THREE.Mesh(wg, new THREE.MeshBasicMaterial({ color: '#143a7a', wireframe: true, transparent: true, opacity: 0.55, clippingPlanes: cuts }));
+  root.add(solid, wires); root.rotation.y = mesh.angle; root.updateMatrixWorld();
+  const b = mesh.box;
+  if (b) outline.geometry.setFromPoints([[b.x0, b.z0], [b.x1, b.z0], [b.x1, b.z1], [b.x0, b.z1]].map(([x, z]) => new THREE.Vector3(x, mesh.base + 0.02, z)));
+  $('only').hidden = !b; setOnly(!!b);
   $('name').textContent = name;
   const top = Math.max(0.5, mesh.hi[1] - mesh.base);
   $('cut').max = (Math.ceil((top + 0.05) * 20) / 20).toFixed(2);
@@ -201,9 +253,9 @@ function show(data, name, info) {
     ['Полігонів', nf(n)],
     info?.rawTriangles > n && ['З лідара було', nf(info.rawTriangles)],
     quality && ['Якість', quality],
-    ['Підлога', mesh.floorArea ? nf(mesh.floorArea, 1) + ' м²' : 'не розпізнано'],
+    b ? ['Кімната', `${nf(b.x1 - b.x0, 2)} × ${nf(b.z1 - b.z0, 2)} м, ${nf(b.area, 1)} м²`] : ['Видима підлога', mesh.floorArea ? nf(mesh.floorArea, 1) + ' м²' : 'не розпізнано'],
     mesh.height && ['Стеля', nf(mesh.height, 2) + ' м'],
-    ['Габарити', `${nf(mesh.hi[0] - mesh.lo[0], 1)} × ${nf(mesh.hi[2] - mesh.lo[2], 1)} м`],
+    !b && ['Габарити', `${nf(mesh.hi[0] - mesh.lo[0], 1)} × ${nf(mesh.hi[2] - mesh.lo[2], 1)} м`],
     info && ['Фото', nf(info.photos?.length || 0)],
   ]);
   say('');
@@ -284,7 +336,7 @@ async function layPhotos(data, photos, files, mine) {
   const g = new THREE.Group();
   let done = 0;
   for (const [i, faces] of groups) {
-    if (i < 0) { g.add(new THREE.Mesh(geometryOf(data, faces), new THREE.MeshBasicMaterial({ color: '#6f8fc4', side: THREE.DoubleSide, clippingPlanes: [clip] }))); continue; }
+    if (i < 0) { g.add(new THREE.Mesh(geometryOf(data, faces), new THREE.MeshBasicMaterial({ color: '#6f8fc4', side: THREE.DoubleSide, clippingPlanes: cuts }))); continue; }
     say(`Готую текстури: ${++done} з ${used.length}`);
     const p = views[i], w = Math.min(width, p.width), h = Math.round(w * p.height / p.width);
     const bitmap = await createImageBitmap(new Blob([files[p.file]], { type: 'image/jpeg' }));
@@ -301,7 +353,7 @@ async function layPhotos(data, photos, files, mine) {
       uv[v * 2 + 1] = 1 - (p.cy - p.fy * (e[1] * x + e[5] * y + e[9] * z + e[13]) / d) / p.height;
     }
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    g.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide, clippingPlanes: [clip] })));
+    g.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide, clippingPlanes: cuts })));
   }
   photoGroup = g; root.add(g);
   $('look-photo').disabled = false; setLook('photo');
@@ -319,8 +371,14 @@ function setLook(v) {
 }
 function setCut(h) { $('cut').value = h; h = +$('cut').value; clip.constant = mesh.base + h; $('cutname').textContent = `Зріз ${nf(h, 2)} м`; }
 function setView(v) { view = v; press('views', 'view', v); orbit.enabled = v === 'orbit'; pan.enabled = v === 'plan'; resize(); }
+function setOnly(on) {
+  $('only').setAttribute('aria-pressed', on);
+  const b = mesh.box, m = 0.25;
+  sides.forEach((p, i) => { p.constant = on && b ? [-b.x0, b.x1, -b.z0, b.z1][i] + m : 1e4; });
+}
 function frameAll() {
-  const { lo, hi } = mesh, c = new THREE.Vector3((lo[0] + hi[0]) / 2, mesh.base + 0.8, (lo[2] + hi[2]) / 2);
+  const b = $('only').getAttribute('aria-pressed') === 'true' && mesh.box;
+  const lo = b ? [b.x0, mesh.lo[1], b.z0] : mesh.lo, hi = b ? [b.x1, mesh.hi[1], b.z1] : mesh.hi, c = new THREE.Vector3((lo[0] + hi[0]) / 2, mesh.base + 0.8, (lo[2] + hi[2]) / 2);
   const r = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2, a = stage.clientWidth / stage.clientHeight;
   orbit.target.copy(c);
   const away = r / Math.sin(THREE.MathUtils.degToRad(25)) / Math.min(1, a) * 0.92;
@@ -352,7 +410,7 @@ renderer.domElement.addEventListener('pointerup', e => {
   if (!measuring || !down || !solid || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
   const r = renderer.domElement.getBoundingClientRect(), cam = view === 'plan' ? ortho : persp;
   ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), cam);
-  const hit = ray.intersectObject(solid).find(h => h.point.y <= clip.constant);
+  const hit = ray.intersectObject(solid).find(h => cuts.every(p => p.distanceToPoint(h.point) >= 0));
   if (!hit) return say('Тут немає поверхні. Торкніться стіни чи підлоги.');
   setPoints(points.length === 1 ? [points[0], hit.point] : [hit.point]);
   say(points.length === 1 ? 'Тепер торкніться другої точки' : 'Торкніться ще раз, щоб почати новий вимір');
@@ -360,6 +418,7 @@ renderer.domElement.addEventListener('pointerup', e => {
 
 $('looks').onclick = e => { const b = e.target.closest('button'); if (b) setLook(b.dataset.look); };
 $('views').onclick = e => { const b = e.target.closest('button'); if (b) { setView(b.dataset.view); if (view === 'plan' && mesh && +$('cut').value > 1.5) setCut(1.2); } };
+$('only').onclick = () => { setOnly($('only').getAttribute('aria-pressed') !== 'true'); frameAll(); };
 $('cut').oninput = e => mesh && setCut(+e.target.value);
 $('measure').onclick = () => { measuring = !measuring; $('measure').setAttribute('aria-pressed', measuring); setPoints([]); say(measuring ? 'Торкніться першої точки' : ''); };
 $('file').onchange = e => { const f = e.target.files[0]; if (f) openFile(f); e.target.value = ''; };
@@ -370,9 +429,14 @@ const mid = new THREE.Vector3();
 renderer.setAnimationLoop(() => {
   const cam = view === 'plan' ? ortho : persp; (view === 'plan' ? pan : orbit).update();
   renderer.render(scene, cam);
-  if (points.length === 2) {
-    mid.addVectors(points[0], points[1]).multiplyScalar(0.5).project(cam);
-    $('tag').style.left = (mid.x + 1) / 2 * stage.clientWidth + 'px'; $('tag').style.top = (1 - mid.y) / 2 * stage.clientHeight + 'px';
+  const put = (id, a, z) => { mid.addVectors(a, z).multiplyScalar(0.5).project(cam); $(id).style.left = (mid.x + 1) / 2 * stage.clientWidth + 'px'; $(id).style.top = (1 - mid.y) / 2 * stage.clientHeight + 'px'; };
+  if (points.length === 2) put('tag', points[0], points[1]);
+  const b = view === 'plan' && mesh.box;
+  outline.visible = !!b; $('wide').hidden = $('deep').hidden = !b;
+  if (b) {
+    const at = (x, z) => new THREE.Vector3(x, mesh.base, z);
+    $('wide').textContent = nf(b.x1 - b.x0, 2) + ' м'; $('deep').textContent = nf(b.z1 - b.z0, 2) + ' м';
+    put('wide', at(b.x0, b.z1), at(b.x1, b.z1)); put('deep', at(b.x0, b.z0), at(b.x0, b.z1));
   }
 });
 
