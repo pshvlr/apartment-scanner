@@ -191,23 +191,39 @@ struct RoomShape {
         let mid = center.map { out.local(SIMD3($0.x, 0, $0.y)) }
         func side(_ axis: Int, _ sign: Float) -> Float? {
             var bins: [Int: Float] = [:]
-            var hits: [(Float, Float)] = []
+            var hits: [(at: Float, area: Float, cell: SIMD2<Int32>)] = []
             let ax = axis == 0 ? SIMD2(cos(out.angle), sin(out.angle)) : SIMD2(-sin(out.angle), cos(out.angle))
             for f in faces where (f.normal.x * ax.x + f.normal.z * ax.y) * sign > 0.95 {
                 let o = f.center.x * ax.x + f.center.z * ax.y
                 if let mid, (mid[axis] - o) * sign < 0.2 { continue }
-                hits.append((o, f.area))
+                let along = f.center.z * ax.x - f.center.x * ax.y
+                let cell = SIMD2(Int32((along / 0.2).rounded(.down)), Int32((f.center.y / 0.2).rounded(.down)))
+                hits.append((o, f.area, cell))
                 bins[Int((o / 0.04).rounded()), default: 0] += f.area
             }
-            var top: Float = 0, most: Float = 0
-            for k in bins.keys {
-                let v = (bins[k - 1] ?? 0) + bins[k]! + (bins[k + 1] ?? 0)
-                if v > most { most = v; top = Float(k) * 0.04 }
+            // Площини-кандидати: місцеві максимуми площі.
+            let sums = bins.keys.map { k in (k: k, area: (bins[k - 1] ?? 0) + bins[k]! + (bins[k + 1] ?? 0)) }
+            guard let most = sums.map(\.area).max(), most > 1 else { return nil }
+            let areaAt = Dictionary(uniqueKeysWithValues: sums.map { ($0.k, $0.area) })
+            var peaks = sums.filter { p in
+                p.area > max(1, most * 0.25)
+                    && (-2...2).allSatisfy { $0 == 0 || (areaAt[p.k + $0] ?? 0) <= p.area }
             }
-            guard most > 1 else { return nil }
-            let near = hits.filter { abs($0.0 - top) < 0.06 }
-            let w = near.reduce(0) { $0 + $1.1 }
-            return near.reduce(0) { $0 + $1.0 * $1.1 } / w
+            // Від найближчої до людини: стіна з нормаллю +axis ближча, коли її координата більша.
+            peaks.sort { Float($0.k) * sign > Float($1.k) * sign }
+            func near(_ k: Int) -> [(at: Float, area: Float, cell: SIMD2<Int32>)] {
+                hits.filter { abs($0.at - Float(k) * 0.04) < 0.06 }
+            }
+            guard var chosen = peaks.firstIndex(where: { $0.area == most }) else { return nil }
+            // Якщо велика площина просвічує там, де ближча стіна суцільна, то це сусідня кімната
+            // або відображення. Шафа перед стіною такого збігу не дає, бо затуляє стіну собою.
+            let far = Set(near(peaks[chosen].k).map(\.cell))
+            for i in 0..<chosen {
+                let shared = far.intersection(near(peaks[i].k).map(\.cell)).count
+                if Float(shared) > Float(far.count) * 0.3 { chosen = i; break }
+            }
+            let wall = near(peaks[chosen].k)
+            return wall.reduce(0) { $0 + $1.at * $1.area } / wall.reduce(0) { $0 + $1.area }
         }
         if let x0 = side(0, 1), let x1 = side(0, -1), let z0 = side(1, 1), let z1 = side(1, -1),
             x1 - x0 > 0.8, z1 - z0 > 0.8 {
