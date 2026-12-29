@@ -31,6 +31,13 @@ input[type=range]{flex:1;accent-color:var(--mark);height:44px}
 dl{display:flex;flex-wrap:wrap;gap:4px 24px;margin:0}
 dl div{display:flex;gap:6px;align-items:baseline}
 dt{color:var(--soft);font-size:14px}dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums}
+#tabs{display:none}
+/* Усередині застосунку: заголовок і файли дає сам застосунок. */
+.app header,.app #looks,.app #views{display:none}
+.app #tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:8px 16px;padding:4px;border-radius:12px;background:var(--deep)}
+.app #tabs button{border:0;border-radius:9px;justify-content:center;font-weight:600}
+.app footer{padding-bottom:12px}.app label.cut{flex:1 1 100%;order:-1}.app #cutname{white-space:nowrap;min-width:6.2em}.app .row>button{flex:1;justify-content:center;border-radius:12px}
+.app dl{gap:2px 16px;font-size:14px}
 [hidden]{display:none!important}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/","fflate":"https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js"}}</script>
@@ -40,6 +47,7 @@ dt{color:var(--soft);font-size:14px}dd{margin:0;font-weight:700;font-variant-num
   <h1 id="name">Перегляд скану</h1>
   <label class="open">Відкрити скан<input id="file" type="file" accept=".zip,.glb"></label>
 </header>
+<div id="tabs"><button data-tab="poly" aria-pressed="true">Полігони</button><button data-tab="photo" aria-pressed="false">Фото</button><button data-tab="plan" aria-pressed="false">План</button></div>
 <main id="stage">
   <p id="say" role="status">Завантажую 3D…</p>
   <div id="tag" class="tag" hidden></div>
@@ -71,10 +79,12 @@ import { unzipSync, strFromU8 } from 'fflate';
 const $ = id => document.getElementById(id);
 const stage = $('stage'), say = t => { $('say').textContent = t; };
 const nf = (v, d = 0) => v.toLocaleString('uk', { minimumFractionDigits: d, maximumFractionDigits: d });
+const inApp = new URLSearchParams(location.search).get('app');
+if (inApp) document.body.className = 'app';
 const pause = () => new Promise(r => setTimeout(r));
 
-const KINDS = ['none', 'wall', 'floor', 'ceiling', 'table', 'seat', 'window', 'door'];
-const COLORS = ['#8fa9d0', '#f4f7fc', '#a9c6f0', '#6f97d6', '#ffbfa3', '#ff946e', '#8deadf', '#ffd45e'].map(c => new THREE.Color(c));
+const KINDS = ['none', 'wall', 'floor', 'ceiling', 'table', 'seat', 'window', 'door', 'mirror'];
+const COLORS = ['#8fa9d0', '#f4f7fc', '#a9c6f0', '#6f97d6', '#ffbfa3', '#ff946e', '#8deadf', '#ffd45e', '#5fb8ff'].map(c => new THREE.Color(c));
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -99,8 +109,8 @@ const cuts = [clip, ...sides];
 
 const root = new THREE.Group(); scene.add(root);
 const ruler = new THREE.Group(); scene.add(ruler);
-const outline = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#ffd45e', depthTest: false })); outline.renderOrder = 8; outline.visible = false; scene.add(outline);
-let mesh = null, solid = null, wires = null, photoGroup = null, look = 'poly', view = 'orbit', measuring = false, points = [], job = 0;
+const outline = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#ffd45e', depthTest: false })); outline.renderOrder = 8; outline.visible = false; scene.add(outline);
+let rooms = [], later = null, mesh = null, solid = null, wires = null, photoGroup = null, look = 'poly', view = 'orbit', measuring = false, points = [], job = 0;
 
 // ---------- читання файлу ----------
 
@@ -125,6 +135,25 @@ function readGLB(bytes) {
   let o = 0;
   for (const [idx, kind] of parts) { tris.set(idx, o); kinds.fill(kind, o / 3, (o + idx.length) / 3); o += idx.length; }
   return { positions, tris, kinds };
+}
+
+/** Скан, який подає застосунок на iPhone: файли лежать поруч зі сторінкою. */
+async function openApp() {
+  const mine = ++job, get = async (name, kind) => { const r = await fetch('data/' + name); if (!r.ok) throw new Error('немає файлу ' + name); return r[kind](); };
+  try {
+    say('Відкриваю скан…');
+    if (inApp === 'zip') return await openFile(new File([await get('scan.zip', 'blob')], 'Скан.zip'));
+    const info = await get('scan.json', 'json'), data = readGLB(new Uint8Array(await get('mesh.glb', 'arrayBuffer')));
+    show(data, '', info);
+    // Фото довго готувати, тож лише коли людина їх попросить.
+    if (info.photos.length) later = async () => {
+      later = null; const files = {};
+      try {
+        for (const p of info.photos) { say(`Читаю фото: ${Object.keys(files).length + 1} з ${info.photos.length}`); files[p.file] = new Uint8Array(await get(p.file, 'arrayBuffer')); }
+        await layPhotos(data, info.photos, files, mine); press('tabs', 'tab', 'photo'); setView('orbit');
+      } catch (e) { say('Не вдалося показати фото: ' + e.message); }
+    };
+  } catch (e) { say('Не вдалося відкрити: ' + e.message); }
 }
 
 async function openFile(file) {
@@ -230,6 +259,12 @@ function geometryOf({ positions: P, tris }, faces) {
 function show(data, name, info) {
   drop(solid); drop(wires); drop(photoGroup); photoGroup = null;
   mesh = { ...data, ...survey(data) };
+  // Застосунок 0.2 вже виміряв кімнати. Одна кімната поводиться як раніше, кілька малюємо разом на плані.
+  const known = (info?.rooms || []).filter(x => x.box);
+  if (known.length) mesh.angle = known[0].angle;
+  if ((info?.rooms || []).length > 1) { mesh.box = null; mesh.base = Math.min(...info.rooms.map(x => x.floor)); }
+  else if (known.length) { const b = known[0].box; mesh.box = { ...b, area: (b.x1 - b.x0) * (b.z1 - b.z0) }; }
+  setRooms(known.length > 1 || info?.rooms?.length > 1 ? known : []);
   const n = data.kinds.length, all = Uint32Array.from({ length: n }, (_, i) => i);
   const g = geometryOf(data, all); g.computeVertexNormals();
   const colors = new Float32Array(n * 9);
@@ -240,7 +275,7 @@ function show(data, name, info) {
   wires = new THREE.Mesh(wg, new THREE.MeshBasicMaterial({ color: '#143a7a', wireframe: true, transparent: true, opacity: 0.55, clippingPlanes: cuts }));
   root.add(solid, wires); root.rotation.y = mesh.angle; root.updateMatrixWorld();
   const b = mesh.box;
-  if (b) outline.geometry.setFromPoints([[b.x0, b.z0], [b.x1, b.z0], [b.x1, b.z1], [b.x0, b.z1]].map(([x, z]) => new THREE.Vector3(x, mesh.base + 0.02, z)));
+  outline.geometry.dispose(); outline.geometry = new THREE.BufferGeometry().setFromPoints((b ? [ring(b)] : rooms.map(x => x.ring)).flatMap(q => q.flatMap((p, i) => [p, q[(i + 1) % 4]])));
   $('only').hidden = !b; setOnly(!!b);
   $('name').textContent = name;
   const top = Math.max(0.5, mesh.hi[1] - mesh.base);
@@ -251,14 +286,26 @@ function show(data, name, info) {
   const quality = { low: 'низька', medium: 'середня', high: 'висока' }[info?.quality];
   facts([
     ['Полігонів', nf(n)],
-    info?.rawTriangles > n && ['З лідара було', nf(info.rawTriangles)],
-    quality && ['Якість', quality],
-    b ? ['Кімната', `${nf(b.x1 - b.x0, 2)} × ${nf(b.z1 - b.z0, 2)} м, ${nf(b.area, 1)} м²`] : ['Видима підлога', mesh.floorArea ? nf(mesh.floorArea, 1) + ' м²' : 'не розпізнано'],
+    !inApp && info?.rawTriangles > n && ['З лідара було', nf(info.rawTriangles)],
+    !inApp && quality && ['Якість', quality],
+    rooms.length ? ['Кімнат', `${info.rooms.length}, ${nf(rooms.reduce((s, x) => s + x.area, 0), 1)} м²`] : b ? ['Кімната', `${nf(b.x1 - b.x0, 2)} × ${nf(b.z1 - b.z0, 2)} м, ${nf(b.area, 1)} м²`] : ['Видима підлога', mesh.floorArea ? nf(mesh.floorArea, 1) + ' м²' : 'не розпізнано'],
     mesh.height && ['Стеля', nf(mesh.height, 2) + ' м'],
     !b && ['Габарити', `${nf(mesh.hi[0] - mesh.lo[0], 1)} × ${nf(mesh.hi[2] - mesh.lo[2], 1)} м`],
     info && ['Фото', nf(info.photos?.length || 0)],
   ]);
   say('');
+}
+
+const ring = b => [[b.x0, b.z0], [b.x1, b.z0], [b.x1, b.z1], [b.x0, b.z1]].map(([x, z]) => new THREE.Vector3(x, mesh.base + 0.02, z));
+/** Кілька кімнат: контур кожної переводимо в осі, у яких стоїть модель, і підписуємо. */
+function setRooms(list) {
+  for (const x of rooms) x.tag.remove();
+  rooms = list.map(x => {
+    const t = x.angle - mesh.angle, c = Math.cos(t), s = Math.sin(t), q = ring(x.box).map(p => new THREE.Vector3(p.x * c - p.z * s, p.y, p.x * s + p.z * c));
+    const tag = document.createElement('div'), w = x.box.x1 - x.box.x0, d = x.box.z1 - x.box.z0;
+    tag.className = 'tag'; tag.style.textAlign = 'center'; tag.style.whiteSpace = 'pre'; tag.textContent = `${x.name}\n${nf(w, 2)} × ${nf(d, 2)} м`; tag.hidden = true; stage.append(tag);
+    return { tag, ring: q, area: w * d };
+  });
 }
 
 function facts(rows) {
@@ -418,6 +465,16 @@ renderer.domElement.addEventListener('pointerup', e => {
 
 $('looks').onclick = e => { const b = e.target.closest('button'); if (b) setLook(b.dataset.look); };
 $('views').onclick = e => { const b = e.target.closest('button'); if (b) { setView(b.dataset.view); if (view === 'plan' && mesh && +$('cut').value > 1.5) setCut(1.2); } };
+$('tabs').onclick = async e => {
+  const t = e.target.closest('button')?.dataset.tab; if (!t || !mesh) return;
+  press('tabs', 'tab', t);
+  if (t === 'plan') { setLook('solid'); setView('plan'); if (+$('cut').value > 1.5) setCut(1.2); return; }
+  const flat = view === 'plan'; setView('orbit'); if (flat) setCut(+$('cut').max - 0.25);
+  if (t === 'poly') return setLook('poly');
+  if (photoGroup) return setLook('photo');
+  if (later) return later();
+  if ($('look-photo').disabled && !$('say').textContent) say('У цьому скані немає фото.');
+};
 $('only').onclick = () => { setOnly($('only').getAttribute('aria-pressed') !== 'true'); frameAll(); };
 $('cut').oninput = e => mesh && setCut(+e.target.value);
 $('measure').onclick = () => { measuring = !measuring; $('measure').setAttribute('aria-pressed', measuring); setPoints([]); say(measuring ? 'Торкніться першої точки' : ''); };
@@ -426,13 +483,15 @@ addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) openFile(f); });
 
 const mid = new THREE.Vector3();
+const putTag = (el, a, z, cam) => { mid.addVectors(a, z).multiplyScalar(0.5).project(cam); el.style.left = (mid.x + 1) / 2 * stage.clientWidth + 'px'; el.style.top = (1 - mid.y) / 2 * stage.clientHeight + 'px'; };
 renderer.setAnimationLoop(() => {
   const cam = view === 'plan' ? ortho : persp; (view === 'plan' ? pan : orbit).update();
   renderer.render(scene, cam);
-  const put = (id, a, z) => { mid.addVectors(a, z).multiplyScalar(0.5).project(cam); $(id).style.left = (mid.x + 1) / 2 * stage.clientWidth + 'px'; $(id).style.top = (1 - mid.y) / 2 * stage.clientHeight + 'px'; };
+  const put = (id, a, z) => putTag($(id), a, z, cam);
   if (points.length === 2) put('tag', points[0], points[1]);
   const b = view === 'plan' && mesh.box;
-  outline.visible = !!b; $('wide').hidden = $('deep').hidden = !b;
+  outline.visible = !!b || view === 'plan' && rooms.length > 0; $('wide').hidden = $('deep').hidden = !b;
+  for (const x of rooms) { x.tag.hidden = view !== 'plan'; if (view === 'plan') putTag(x.tag, x.ring[0], x.ring[2], cam); }
   if (b) {
     const at = (x, z) => new THREE.Vector3(x, mesh.base, z);
     $('wide').textContent = nf(b.x1 - b.x0, 2) + ' м'; $('deep').textContent = nf(b.z1 - b.z0, 2) + ' м';
@@ -466,9 +525,12 @@ function sample() {
   box(0.1, 0, 1.1, 0.9, 0.45, 2.1, 5); box(0.1, 0.45, 1.1, 0.25, 0.4, 2.1, 5); box(1.7, 0, 1.6, 0.7, 0.42, 1.1, 4); box(5.6, 0, 0.1, 1.6, 0.5, 2, 5); box(6.9, 0, 3.2, 0.6, 0.75, 0.9, 4);
   return { positions: new Float32Array(pos), tris: new Uint32Array(tris), kinds: new Uint8Array(kinds) };
 }
-show(sample(), 'Приклад: дві кімнати', null);
+if (inApp) openApp();
+else {
+  show(sample(), 'Приклад: дві кімнати', null);
+  say('Це вигадана квартира для прикладу. Відкрийте свій скан.');
+}
 setView('orbit');
-say('Це вигадана квартира для прикладу. Відкрийте свій скан.');
 </script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 name: Build iPhone app
 on:
   push:
-    paths: ['app/**', '.github/workflows/build.yml']
+    paths: ['app/**', 'viewer/**', '.github/workflows/build.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +11,7 @@ concurrency:
 jobs:
   ipa:
     runs-on: macos-26
-    timeout-minutes: 15 # хвилини Mac у приватному репозиторії обмежені
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: app/build.sh

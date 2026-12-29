@@ -3,15 +3,28 @@ import SwiftUI
 
 @main
 struct ScannerApp: App {
+    @StateObject private var store = FlatStore()
+
     var body: some Scene {
-        WindowGroup { HomeView() }
+        WindowGroup {
+            HomeView()
+                .environmentObject(store)
+                .environment(\.locale, Locale(identifier: "uk"))
+                .tint(.blue1)
+        }
     }
 }
 
 struct HomeView: View {
-    @AppStorage("quality") private var quality: Quality = .low
-    @State private var scanning = false
-    @State private var scans: [URL] = []
+    @EnvironmentObject private var store: FlatStore
+    @State private var preparing: PrepareRequest?
+    @State private var scanning: Room?
+    @State private var viewing: ViewRequest?
+    @State private var renaming: Room?
+    @State private var newName = ""
+    @State private var deleting: Room?
+    @State private var showsOld = false
+    @State private var showsProbe = false
 
     private var hasLidar: Bool {
         ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification)
@@ -19,54 +32,245 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Picker("Якість", selection: $quality) {
-                        ForEach(Quality.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    Text(quality.details).font(.subheadline).foregroundStyle(.secondary)
-                    Button { scanning = true } label: {
-                        Label("Почати скан", systemImage: "viewfinder")
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!hasLidar)
-                    if !hasLidar {
-                        Text("На цьому пристрої немає лідара, сканувати не вийде.").foregroundStyle(.red)
-                    }
-                } header: {
-                    Text("Новий скан")
-                } footer: {
-                    Text("Увімкніть світло, відчиніть двері й почніть з однієї кімнати.")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if store.rooms.isEmpty { empty } else { flat }
                 }
-
-                Section("Збережені скани") {
-                    if scans.isEmpty { Text("Поки порожньо").foregroundStyle(.secondary) }
-                    ForEach(scans, id: \.self) { url in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(url.deletingPathExtension().lastPathComponent)
-                                Text(ScanStore.sizeText(url)).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Поділитися сканом")
-                        }
-                    }
-                    .onDelete { rows in
-                        for row in rows { try? FileManager.default.removeItem(at: scans[row]) }
-                        scans = ScanStore.list()
-                    }
-                }
+                .padding(20)
             }
-            .navigationTitle("Сканер квартири")
-            .onAppear { scans = ScanStore.list() }
-            .fullScreenCover(isPresented: $scanning, onDismiss: { scans = ScanStore.list() }) {
-                ScanView(quality: quality)
+            .background(Color.paper)
+            .safeAreaInset(edge: .bottom) { buttons }
+            .navigationTitle("Моя квартира")
+            .toolbar {
+                Menu {
+                    Button("Скани версії 0.1", systemImage: "archivebox") { showsOld = true }
+                    Button("Проба автоплану", systemImage: "testtube.2") { showsProbe = true }
+                } label: {
+                    Image(systemName: "ellipsis.circle").accessibilityLabel("Ще")
+                }
             }
         }
+        .preferredColorScheme(.light)
+        .sheet(item: $preparing) { request in
+            PrepareView(room: request.room) { room in
+                preparing = nil
+                // Повноекранна зйомка відкривається лише після того, як закрився аркуш.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { scanning = room }
+            }
+        }
+        .fullScreenCover(item: $scanning) { room in ScanView(store: store, room: room) }
+        .fullScreenCover(item: $viewing) { request in
+            ViewerScreen(request: request) { room in
+                viewing = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { preparing = PrepareRequest(room: room) }
+            }
+        }
+        .sheet(isPresented: $showsOld) { OldScansView() }
+        .fullScreenCover(isPresented: $showsProbe) { ProbeView() }
+        .alert("Назва кімнати", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Назва", text: $newName)
+            Button("Зберегти") {
+                let name = newName.trimmingCharacters(in: .whitespaces)
+                if let renaming, !name.isEmpty { store.rename(renaming, to: name) }
+            }
+            Button("Скасувати", role: .cancel) {}
+        }
+        .confirmationDialog(
+            "Видалити кімнату «\(deleting?.name ?? "")»?",
+            isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible
+        ) {
+            Button("Видалити скан і фото", role: .destructive) { if let deleting { store.delete(deleting) } }
+            Button("Залишити", role: .cancel) {}
+        }
+    }
+
+    private var empty: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Почніть з однієї кімнати").font(.title2.bold())
+            Text("Застосунок підкаже, куди навести телефон, і покаже, чого ще бракує. Далі додасте сусідні кімнати, і з них складеться план.")
+                .foregroundStyle(Color.quiet)
+            if !hasLidar { Text("На цьому пристрої немає лідара, сканувати не вийде.").foregroundStyle(.red) }
+        }
+    }
+
+    @ViewBuilder private var flat: some View {
+        PlanDrawing(rooms: store.rooms)
+            .frame(height: 260)
+            .background(.white, in: RoundedRectangle(cornerRadius: 20))
+            .accessibilityLabel("План знятих кімнат")
+        if Set(store.rooms.map(\.space)).count > 1 {
+            Text("Деякі кімнати зняті окремо, тому на плані вони стоять поруч, а не на своїх місцях.")
+                .font(.subheadline).foregroundStyle(Color.quiet)
+        }
+        VStack(spacing: 0) {
+            ForEach(store.rooms) { room in
+                Button { viewing = ViewRequest(title: room.name, rooms: [room]) } label: { RoomRow(room: room) }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Дозняти", systemImage: "viewfinder") { preparing = PrepareRequest(room: room) }
+                        Button("Перейменувати", systemImage: "pencil") { newName = room.name; renaming = room }
+                        Button("Видалити", systemImage: "trash", role: .destructive) { deleting = room }
+                    }
+            }
+        }
+        Text("Торкніться кімнати, щоб відкрити її в 3D. Утримуйте, щоб дознімати, перейменувати або видалити.")
+            .font(.subheadline).foregroundStyle(Color.quiet)
+    }
+
+    private var buttons: some View {
+        VStack(spacing: 10) {
+            Button(store.rooms.isEmpty ? "Почати зйомку" : "Сканувати далі") {
+                preparing = PrepareRequest(room: nil)
+            }
+            .buttonStyle(BigButton())
+            .disabled(!hasLidar)
+            if let space = store.mainSpace {
+                Button("Переглянути в 3D") {
+                    viewing = ViewRequest(title: "Моя квартира", rooms: store.rooms.filter { $0.space == space })
+                }
+                .buttonStyle(BigButton(kind: .quiet))
+            }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 10)
+        .background(Color.paper)
+    }
+}
+
+struct PrepareRequest: Identifiable {
+    let id = UUID()
+    /// nil означає нову кімнату.
+    var room: Room?
+}
+
+private struct RoomRow: View {
+    let room: Room
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: room.problem == nil ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .font(.title)
+                .foregroundStyle(room.problem == nil ? Color.white : .ink, room.problem == nil ? Color.blue1 : .mark)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(room.name).fontWeight(.semibold)
+                Text(details).font(.subheadline).foregroundStyle(Color.quiet)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.quiet)
+        }
+        .foregroundStyle(Color.ink)
+        .frame(minHeight: 60)
+        .contentShape(Rectangle())
+    }
+
+    private var details: String {
+        if let problem = room.problem { return problem }
+        let size = room.box.map { ", \(metres($0.width)) × \(metres($0.depth)) м" } ?? ""
+        return "Знято \(percent(room.coverage))\(size)"
+    }
+}
+
+/// Перед зйомкою: назва кімнати, поради, якість.
+struct PrepareView: View {
+    let room: Room?
+    let start: (Room) -> Void
+
+    @EnvironmentObject private var store: FlatStore
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("quality") private var quality: Quality = .medium
+    @State private var name = ""
+
+    static let names = ["Кухня", "Спальня", "Вітальня", "Коридор", "Ванна", "Туалет", "Дитяча", "Балкон"]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    if room == nil { RoomNamePicker(name: $name, taken: store.rooms.map(\.name)) }
+                    VStack(alignment: .leading, spacing: 16) {
+                        tip("lightbulb", "Увімкніть світло", "У темряві камера губить місце")
+                        tip("curtains.open", "Розсуньте штори", "Інакше вікно не потрапить на план")
+                        tip("door.left.hand.open", "Відчиніть двері", "Кімнати з'єднаються через них")
+                        tip("rectangle.portrait", "Є дзеркало?", "Під час зйомки торкніться «Дзеркало» і позначте два кути")
+                        if !store.rooms.isEmpty {
+                            tip("figure.walk", "Почніть там, де вже знімали", "Телефон упізнає місце, і кімнати стануть поруч")
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Якість").fontWeight(.semibold)
+                        Picker("Якість", selection: $quality) {
+                            ForEach(Quality.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        Text(quality.details).font(.subheadline).foregroundStyle(Color.quiet)
+                    }
+                }
+                .padding(20)
+            }
+            .background(Color.paper)
+            .navigationTitle(room.map { "Дозняти: \($0.name)" } ?? "Нова кімната")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрити") { dismiss() } } }
+            .safeAreaInset(edge: .bottom) {
+                Button("Почати зйомку") {
+                    if var room {
+                        room.quality = quality
+                        start(room)
+                    } else {
+                        start(.fresh(name, quality, space: store.mainSpace ?? 0))
+                    }
+                }
+                .buttonStyle(BigButton())
+                .disabled(room == nil && name.trimmingCharacters(in: .whitespaces).isEmpty)
+                .padding(.horizontal, 20).padding(.vertical, 10)
+                .background(Color.paper)
+            }
+        }
+        .onAppear {
+            if name.isEmpty { name = Self.names.first { !store.rooms.map(\.name).contains($0) } ?? "Кімната" }
+        }
+    }
+
+    private func tip(_ icon: String, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: icon).font(.title3).foregroundStyle(Color.blue2)
+                .frame(width: 44, height: 44)
+                .background(Color.pale, in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).fontWeight(.semibold)
+                Text(text).font(.subheadline).foregroundStyle(Color.quiet)
+            }
+        }
+    }
+}
+
+extension Room {
+    static func fresh(_ name: String, _ quality: Quality, space: Int) -> Room {
+        Room(
+            id: UUID().uuidString, name: name.trimmingCharacters(in: .whitespaces), space: space, quality: quality,
+            updatedAt: Date())
+    }
+}
+
+struct RoomNamePicker: View {
+    @Binding var name: String
+    var taken: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Яка це кімната?").fontWeight(.semibold)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
+                ForEach(PrepareView.names.filter { !taken.contains($0) }, id: \.self) { option in
+                    Button(option) { name = option }
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(name == option ? .white : Color.blue2)
+                        .background(name == option ? Color.blue1 : .pale, in: RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            TextField("Інша назва", text: $name)
+                .padding(.horizontal, 14).frame(minHeight: 48)
+                .background(.white, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .foregroundStyle(Color.ink)
     }
 }

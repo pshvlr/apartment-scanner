@@ -51,8 +51,8 @@ enum Quality: String, CaseIterable, Identifiable, Codable {
 
     var details: String {
         switch self {
-        case .low: return "Полігони близько 8 см, мало фото. Для першої проби."
-        case .medium: return "Полігони близько 4 см, більше фото."
+        case .low: return "Полігони близько 8 см, мало фото. Для проби."
+        case .medium: return "Полігони близько 4 см. Вистачає для плану й прогулянки."
         case .high: return "Усі полігони лідара, найбільше фото. Файл буде великим."
         }
     }

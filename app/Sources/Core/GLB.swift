@@ -2,10 +2,11 @@ import Foundation
 
 /// Записує сітку у стандартний файл .glb, окремий матеріал на кожен клас поверхні.
 enum GLB {
-    static let classNames = ["none", "wall", "floor", "ceiling", "table", "seat", "window", "door"]
+    static let classNames = ["none", "wall", "floor", "ceiling", "table", "seat", "window", "door", "mirror"]
     static let classColors: [[Double]] = [
         [0.55, 0.62, 0.72, 1], [0.93, 0.94, 0.96, 1], [0.70, 0.80, 0.93, 1], [0.45, 0.60, 0.82, 1],
         [1.00, 0.74, 0.62, 1], [1.00, 0.58, 0.43, 1], [0.55, 0.92, 0.88, 1], [1.00, 0.86, 0.48, 1],
+        [0.37, 0.72, 1.00, 1],
     ]
 
     enum Failure: Error { case emptyMesh }

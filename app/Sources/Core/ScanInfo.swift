@@ -14,10 +14,19 @@ struct ScanInfo: Codable {
         var transform: [Float]
     }
 
-    var version = 1
+    struct RoomInfo: Codable {
+        var name: String
+        var angle: Float
+        var box: RoomBox?
+        var floor: Float
+        var height: Float?
+    }
+
+    var version = 2
     var quality: Quality
     var createdAt: Date
     var rawTriangles: Int
     var triangles: Int
     var photos: [Photo]
+    var rooms: [RoomInfo]
 }

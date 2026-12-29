@@ -1,0 +1,345 @@
+import Foundation
+
+/// Прямокутник кімнати в осях, повернутих на `angle`: x = X·cos + Z·sin, z = Z·cos − X·sin.
+struct RoomBox: Codable, Equatable {
+    var x0: Float, x1: Float, z0: Float, z1: Float
+    var width: Float { x1 - x0 }
+    var depth: Float { z1 - z0 }
+    var area: Float { width * depth }
+}
+
+/// Що відомо про стіну. Порядок стін: x0, x1, z0, z1.
+struct WallState: Codable, Equatable {
+    /// Частка стіни, яку закривають полігони (самої стіни або меблів перед нею).
+    var share: Float
+    var isMissing: Bool { share < 0.6 }
+}
+
+/// Рамка на стіні: дзеркало або прохід. Площина: n·(x, z) = offset, n дивиться всередину кімнати.
+/// Уздовж стіни міряємо напрямком (−nz, nx).
+struct Opening: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var nx: Float, nz: Float, offset: Float
+    var a0: Float, a1: Float, y0: Float, y1: Float
+    var isMirror: Bool
+
+    var width: Float { a1 - a0 }
+    var height: Float { y1 - y0 }
+
+    func distance(_ p: SIMD3<Float>) -> Float { p.x * nx + p.z * nz - offset }
+    func along(_ p: SIMD3<Float>) -> Float { p.z * nx - p.x * nz }
+    func point(_ along: Float, _ y: Float) -> SIMD3<Float> {
+        SIMD3(nx * offset - nz * along, y, nz * offset + nx * along)
+    }
+    /// Кути за годинниковою стрілкою, починаючи з (a0, y1).
+    var corners: [SIMD3<Float>] { [point(a0, y1), point(a1, y1), point(a1, y0), point(a0, y0)] }
+
+    /// Де промінь перетинає площину: (уздовж стіни, висота).
+    func crossing(from eye: SIMD3<Float>, to p: SIMD3<Float>) -> SIMD2<Float>? {
+        let d0 = distance(eye), d1 = distance(p)
+        guard d0 > 0, d1 < 0 else { return nil }
+        let q = eye + (p - eye) * (d0 / (d0 - d1))
+        return SIMD2(along(q), q.y)
+    }
+
+    func contains(_ q: SIMD2<Float>, margin: Float) -> Bool {
+        q.x > a0 - margin && q.x < a1 + margin && q.y > y0 - margin && q.y < y1 + margin
+    }
+
+    /// Чи видно точку саме крізь цю рамку.
+    func isSeenThrough(_ p: SIMD3<Float>, from eye: SIMD3<Float>) -> Bool {
+        guard distance(p) < -0.08, let q = crossing(from: eye, to: p) else { return false }
+        return contains(q, margin: 0.08)
+    }
+
+    func moved(by t: Placement) -> Opening {
+        let p = t.apply(point(a0, 0)), q = t.apply(point(a1, 0))
+        var out = self
+        let dx = q.x - p.x, dz = q.z - p.z, l = max(1e-6, (dx * dx + dz * dz).squareRoot())
+        // Напрямок уздовж стіни (−nz, nx) = (dx, dz) / l.
+        out.nz = -dx / l; out.nx = dz / l
+        out.offset = out.nx * p.x + out.nz * p.z
+        out.a0 = out.along(p); out.a1 = out.along(q)
+        out.y0 += t.m[13]; out.y1 += t.m[13]
+        return out
+    }
+
+    /// Поверхня дзеркала для сітки, клітинками 10 см.
+    func surface() -> Mesh {
+        var m = Mesh()
+        let nu = max(1, Int((width / 0.1).rounded())), nv = max(1, Int((height / 0.1).rounded()))
+        for j in 0...nv {
+            for i in 0...nu {
+                m.positions.append(point(
+                    a0 + width * Float(i) / Float(nu), y0 + height * Float(j) / Float(nv)))
+            }
+        }
+        for j in 0..<nv {
+            for i in 0..<nu {
+                let a = UInt32(j * (nu + 1) + i), b = a + UInt32(nu) + 1
+                m.indices += [a, b, a + 1, a + 1, b, b + 1]
+                m.faceClasses += [Mesh.mirrorClass, Mesh.mirrorClass]
+            }
+        }
+        return m
+    }
+}
+
+/// Звідки лідар бачив кожну клітинку 10 см. Потрібно, щоб відрізнити відображення від справжньої кімнати.
+struct Sights {
+    private(set) var eyes: [SIMD3<Int32>: SIMD3<Float>] = [:]
+
+    static func cell(_ p: SIMD3<Float>) -> SIMD3<Int32> {
+        let q = p / 0.1
+        return SIMD3(Int32(q.x.rounded(.down)), Int32(q.y.rounded(.down)), Int32(q.z.rounded(.down)))
+    }
+
+    mutating func add(_ p: SIMD3<Float>, from eye: SIMD3<Float>) {
+        let c = Self.cell(p)
+        if eyes[c] == nil { eyes[c] = eye }
+    }
+
+    func eye(for p: SIMD3<Float>) -> SIMD3<Float>? {
+        let c = Self.cell(p)
+        if let e = eyes[c] { return e }
+        for dx in Int32(-1)...1 { for dy in Int32(-1)...1 { for dz in Int32(-1)...1 {
+            if let e = eyes[SIMD3(c.x + dx, c.y + dy, c.z + dz)] { return e }
+        } } }
+        return nil
+    }
+}
+
+/// Форма кімнати і те, наскільки вона знята. Рахується із сітки.
+struct RoomShape {
+    var angle: Float = 0
+    var box: RoomBox?
+    var floor: Float = 0
+    /// Немає, поки не знято стелю.
+    var height: Float?
+    var walls: [WallState] = []
+    var coverage: Float = 0
+    /// Центри незнятих клітинок стін у світі разом із номером стіни.
+    var gaps: [(point: SIMD3<Float>, wall: Int)] = []
+    /// Клітинки 10 см, де є вертикальні поверхні: x, z у світі.
+    var plan: [SIMD2<Int16>] = []
+
+    static let cell: Float = 0.2
+
+    func local(_ p: SIMD3<Float>) -> SIMD2<Float> {
+        SIMD2(p.x * cos(angle) + p.z * sin(angle), p.z * cos(angle) - p.x * sin(angle))
+    }
+    func world(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> {
+        SIMD3(x * cos(angle) - z * sin(angle), y, x * sin(angle) + z * cos(angle))
+    }
+
+    /// Уся стіна як рамка, нормаль усередину.
+    func wall(_ i: Int) -> Opening? {
+        guard let b = box else { return nil }
+        let c = cos(angle), s = sin(angle)
+        let n: (Float, Float, Float) = [(c, s, b.x0), (-c, -s, -b.x1), (-s, c, b.z0), (s, -c, -b.z1)][i]
+        var out = Opening(
+            nx: n.0, nz: n.1, offset: n.2, a0: 0, a1: 0, y0: floor, y1: floor + (height ?? 2.4), isMirror: false)
+        let ends = i < 2
+            ? [world(i == 0 ? b.x0 : b.x1, 0, b.z0), world(i == 0 ? b.x0 : b.x1, 0, b.z1)]
+            : [world(b.x0, 0, i == 2 ? b.z0 : b.z1), world(b.x1, 0, i == 2 ? b.z0 : b.z1)]
+        let a = ends.map(out.along)
+        out.a0 = min(a[0], a[1]); out.a1 = max(a[0], a[1])
+        return out
+    }
+
+    /// - center: де стояла людина (x, z). Стіни шукаємо довкола цієї точки.
+    static func find(in mesh: Mesh, around center: SIMD2<Float>?) -> RoomShape {
+        var out = RoomShape()
+        let n = mesh.triangleCount
+        guard n > 0 else { return out }
+        let faces = (0..<n).map(mesh.face)
+
+        // Напрямок стін: кути з періодом 90° складаємо як вектори.
+        var re: Float = 0, im: Float = 0
+        var floors: [Int: (Float, Float)] = [:], ceilings: [Int: (Float, Float)] = [:]
+        var cells = Set<SIMD2<Int16>>()
+        for (i, f) in faces.enumerated() where f.area > 0 {
+            if abs(f.normal.y) < 0.2 {
+                let t = 4 * atan2(f.normal.z, f.normal.x)
+                re += f.area * cos(t); im += f.area * sin(t)
+                let limit: Float = 3000
+                if abs(f.center.x) < limit, abs(f.center.z) < limit {
+                    cells.insert(SIMD2(
+                        Int16((f.center.x / 0.1).rounded(.down)), Int16((f.center.z / 0.1).rounded(.down))))
+                }
+            }
+            let key = Int((f.center.y / 0.05).rounded())
+            if mesh.faceClasses[i] == 2 || f.normal.y > 0.9 {
+                // Стіл теж горизонтальний, тож класові «підлога» довіряємо більше.
+                let w = f.area * (mesh.faceClasses[i] == 2 ? 4 : 1)
+                let old = floors[key] ?? (0, 0)
+                floors[key] = (old.0 + w, old.1 + w * f.center.y)
+            } else if mesh.faceClasses[i] == 3 || f.normal.y < -0.9 {
+                let old = ceilings[key] ?? (0, 0)
+                ceilings[key] = (old.0 + f.area, old.1 + f.area * f.center.y)
+            }
+        }
+        out.plan = Array(cells)
+        out.angle = atan2(im, re) / 4
+        let lowest = mesh.positions.map(\.y).min() ?? 0
+        if let best = floors.values.max(by: { $0.0 < $1.0 }) { out.floor = best.1 / best.0 } else { out.floor = lowest }
+        if let best = ceilings.values.max(by: { $0.0 < $1.0 }), best.0 > 0.5 {
+            let h = best.1 / best.0 - out.floor
+            if h > 1.8 { out.height = h }
+        }
+
+        let mid = center.map { out.local(SIMD3($0.x, 0, $0.y)) }
+        func side(_ axis: Int, _ sign: Float) -> Float? {
+            var bins: [Int: Float] = [:]
+            var hits: [(Float, Float)] = []
+            let ax = axis == 0 ? SIMD2(cos(out.angle), sin(out.angle)) : SIMD2(-sin(out.angle), cos(out.angle))
+            for f in faces where (f.normal.x * ax.x + f.normal.z * ax.y) * sign > 0.95 {
+                let o = f.center.x * ax.x + f.center.z * ax.y
+                if let mid, (mid[axis] - o) * sign < 0.2 { continue }
+                hits.append((o, f.area))
+                bins[Int((o / 0.04).rounded()), default: 0] += f.area
+            }
+            var top: Float = 0, most: Float = 0
+            for k in bins.keys {
+                let v = (bins[k - 1] ?? 0) + bins[k]! + (bins[k + 1] ?? 0)
+                if v > most { most = v; top = Float(k) * 0.04 }
+            }
+            guard most > 1 else { return nil }
+            let near = hits.filter { abs($0.0 - top) < 0.06 }
+            let w = near.reduce(0) { $0 + $1.1 }
+            return near.reduce(0) { $0 + $1.0 * $1.1 } / w
+        }
+        if let x0 = side(0, 1), let x1 = side(0, -1), let z0 = side(1, 1), let z1 = side(1, -1),
+            x1 - x0 > 0.8, z1 - z0 > 0.8 {
+            out.box = RoomBox(x0: x0, x1: x1, z0: z0, z1: z1)
+            out.measure(faces)
+        } else {
+            out.measureSectors(faces, center: center)
+        }
+        return out
+    }
+
+    /// Ділить стіни й підлогу на клітинки 20 см і дивиться, де немає жодного полігона.
+    private mutating func measure(_ faces: [(center: SIMD3<Float>, normal: SIMD3<Float>, area: Float)]) {
+        guard let b = box else { return }
+        let step = Self.cell
+        let top = min(height ?? 2.4, 2.6)
+        let rows = max(1, Int(top / step))
+        let lengths = [b.depth, b.depth, b.width, b.width]
+        let columns = lengths.map { max(1, Int(($0 / step).rounded())) }
+        var seen = columns.map { [Bool](repeating: false, count: $0 * rows) }
+        let fw = columns[2], fd = columns[0]
+        var ground = [Bool](repeating: false, count: fw * fd)
+
+        for f in faces where f.area > 0 {
+            let q = local(f.center)
+            let inside = [q.x - b.x0, b.x1 - q.x, q.y - b.z0, b.z1 - q.y]
+            if inside.allSatisfy({ $0 > 0 }) {
+                let i = min(fw - 1, Int((q.x - b.x0) / b.width * Float(fw)))
+                let j = min(fd - 1, Int((q.y - b.z0) / b.depth * Float(fd)))
+                ground[j * fw + i] = true
+            }
+            for w in 0..<4 {
+                let along = w < 2 ? q.y - b.z0 : q.x - b.x0
+                guard along > -0.1, along < lengths[w] + 0.1 else { continue }
+                guard inside[w] > -0.2, inside[w] < 1, abs(f.normal.y) < 0.8 else { continue }
+                let row = Int(((f.center.y - floor) / step).rounded(.down))
+                guard row >= 0, row < rows else { continue }
+                let col = max(0, min(columns[w] - 1, Int(along / lengths[w] * Float(columns[w]))))
+                seen[w][row * columns[w] + col] = true
+            }
+        }
+
+        var done = ground.filter { $0 }.count, all = ground.count
+        walls = []
+        gaps = []
+        for w in 0..<4 {
+            let hit = seen[w].filter { $0 }.count
+            done += hit; all += seen[w].count
+            walls.append(WallState(share: Float(hit) / Float(seen[w].count)))
+            for (i, ok) in seen[w].enumerated() where !ok {
+                let along = (Float(i % columns[w]) + 0.5) / Float(columns[w]) * lengths[w]
+                let y = floor + (Float(i / columns[w]) + 0.5) * step
+                let p: SIMD3<Float>
+                switch w {
+                case 0: p = world(b.x0, y, b.z0 + along)
+                case 1: p = world(b.x1, y, b.z0 + along)
+                case 2: p = world(b.x0 + along, y, b.z0)
+                default: p = world(b.x0 + along, y, b.z1)
+                }
+                gaps.append((p, w))
+            }
+        }
+        coverage = Float(done) / Float(all)
+    }
+
+    /// Для кімнати складної форми: у скількох із 36 напрямків довкола людини видно стіну.
+    private mutating func measureSectors(
+        _ faces: [(center: SIMD3<Float>, normal: SIMD3<Float>, area: Float)], center: SIMD2<Float>?
+    ) {
+        guard let center else { return }
+        var sum = [Float](repeating: 0, count: 36)
+        for f in faces where abs(f.normal.y) < 0.3 {
+            let a = atan2(f.center.z - center.y, f.center.x - center.x) + .pi
+            sum[min(35, Int(a / (2 * .pi) * 36))] += f.area
+        }
+        coverage = Float(sum.filter { $0 > 0.15 }.count) / 36
+    }
+
+    /// Місця, крізь які видно щось за стіною: можливі дзеркала або проходи.
+    func suspects(in mesh: Mesh, sights: Sights, known: [Opening]) -> [Opening] {
+        var out: [Opening] = []
+        for w in 0..<4 {
+            guard let wall = wall(w) else { return [] }
+            var cells: [SIMD2<Int32>: Float] = [:]
+            for f in 0..<mesh.triangleCount {
+                let (c, _, area) = mesh.face(f)
+                guard wall.distance(c) < -0.3, let eye = sights.eye(for: c),
+                    let q = wall.crossing(from: eye, to: c), wall.contains(q, margin: 0) else { continue }
+                if known.contains(where: { abs($0.nx * wall.nx + $0.nz * wall.nz) > 0.95
+                    && abs($0.offset - wall.offset) < 0.3 && $0.contains(q, margin: 0.2) }) { continue }
+                cells[SIMD2(Int32((q.x / 0.1).rounded(.down)), Int32((q.y / 0.1).rounded(.down))), default: 0] += area
+            }
+            // Сусідні клітинки складаємо в плями, кожна пляма стає рамкою.
+            while let start = cells.keys.first {
+                var queue = [start], area = cells.removeValue(forKey: start) ?? 0
+                var lo = start, hi = start, count = 1
+                while let c = queue.popLast() {
+                    for dx in Int32(-2)...2 { for dy in Int32(-2)...2 {
+                        let n = SIMD2(c.x + dx, c.y + dy)
+                        guard let a = cells.removeValue(forKey: n) else { continue }
+                        area += a; count += 1; queue.append(n)
+                        lo = SIMD2(min(lo.x, n.x), min(lo.y, n.y)); hi = SIMD2(max(hi.x, n.x), max(hi.y, n.y))
+                    } }
+                }
+                guard area > 0.4, count >= 4 else { continue }
+                var o = wall
+                o.id = UUID()
+                o.a0 = max(wall.a0, Float(lo.x) * 0.1); o.a1 = min(wall.a1, Float(hi.x + 1) * 0.1)
+                o.y0 = max(wall.y0, Float(lo.y) * 0.1); o.y1 = min(wall.y1, Float(hi.y + 1) * 0.1)
+                if o.width >= 0.2, o.height >= 0.2 { out.append(o) }
+            }
+        }
+        return out.sorted { $0.width * $0.height > $1.width * $1.height }
+    }
+}
+
+extension Mesh {
+    /// Клас, якого немає в ARKit: дзеркало, позначене людиною.
+    static let mirrorClass: UInt8 = 8
+
+    /// Прибирає побачене крізь дзеркала і ставить на їхнє місце рівну поверхню.
+    func withMirrors(_ openings: [Opening], sights: Sights, eyes: [SIMD3<Float>]) -> Mesh {
+        let mirrors = openings.filter(\.isMirror)
+        guard !mirrors.isEmpty else { return self }
+        var out = filtered { f in
+            if faceClasses[f] == Mesh.mirrorClass { return false }
+            let c = face(f).center
+            guard mirrors.contains(where: { $0.distance(c) < -0.08 }) else { return true }
+            if let eye = sights.eye(for: c) { return !mirrors.contains { $0.isSeenThrough(c, from: eye) } }
+            return !mirrors.contains { m in eyes.contains { m.isSeenThrough(c, from: $0) } }
+        }
+        for m in mirrors { out.append(m.surface()) }
+        return out
+    }
+}
