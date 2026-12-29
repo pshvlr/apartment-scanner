@@ -116,7 +116,7 @@ struct PlanDrawing: View {
                 }
                 guard showsNames else { continue }
                 let middle = CGPoint(x: (q[0].x + q[2].x) / 2, y: (q[0].y + q[2].y) / 2)
-                let area = shape.room.box.map { "\n" + $0.area.formatted(.number.precision(.fractionLength(1))) + " м²" }
+                let area = shape.room.box.map { "\n" + metres($0.area, digits: 1) + " м²" }
                 context.draw(
                     Text(shape.room.name + (area ?? "")).font(.footnote.weight(.semibold)).foregroundColor(.blue2),
                     at: middle)
@@ -141,4 +141,6 @@ struct PlanDrawing: View {
 }
 
 func percent(_ v: Float) -> String { "\(Int((v * 100).rounded()))%" }
-func metres(_ v: Float) -> String { v.formatted(.number.precision(.fractionLength(2))) }
+func metres(_ v: Float, digits: Int = 2) -> String {
+    v.formatted(.number.precision(.fractionLength(digits)).locale(Locale(identifier: "uk")))
+}

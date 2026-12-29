@@ -3,6 +3,8 @@ on:
   push:
     paths: ['app/Preview/**', 'app/preview.sh', 'app/Sources/App/**', 'viewer/index.html', '.github/workflows/preview.yml']
   workflow_dispatch:
+    inputs:
+      screens: { description: 'Які екрани, через пробіл', required: false }
 permissions:
   contents: read
 concurrency:
@@ -15,3 +17,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: app/preview.sh
+        env:
+          SCREENS: ${{ inputs.screens }}

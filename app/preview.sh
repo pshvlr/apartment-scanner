@@ -14,9 +14,9 @@ codesign --force --sign - build/sim/Preview.app
 ID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print([d["udid"] for r,v in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in v if d["name"].startswith("iPhone") and "SE" not in d["name"]][0])')
 xcrun simctl bootstatus "$ID" -b >/dev/null
 xcrun simctl install "$ID" build/sim/Preview.app
-for screen in home prepare scan mirror find check viewer room; do
+for screen in ${SCREENS:-home prepare scan mirror find check viewer room}; do
   SIMCTL_CHILD_SCREEN=$screen xcrun simctl launch --terminate-running-process "$ID" ua.flat.scanner >/dev/null
-  sleep 12
+  case $screen in viewer|room) sleep 75 ;; *) sleep 20 ;; esac
   xcrun simctl io "$ID" screenshot "build/sim/$screen.png" >/dev/null 2>&1
   sips -Z 844 -s format jpeg -s formatOptions 60 "build/sim/$screen.png" --out "build/sim/$screen.jpg" >/dev/null
   echo "IMG $screen $(base64 -i "build/sim/$screen.jpg" | tr -d '\n')"

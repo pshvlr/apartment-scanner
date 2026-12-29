@@ -105,7 +105,7 @@ struct ScanView: View {
         }
         HStack {
             Button { session.startMirror() } label: {
-                Label("Дзеркало", systemImage: "rectangle.portrait.and.arrow.right")
+                Label("Дзеркало", systemImage: "rectangle.portrait")
                     .labelStyle(.titleAndIcon).fontWeight(.semibold)
                     .padding(.horizontal, 16).frame(minHeight: 44)
                     .background(Color.glass, in: Capsule())

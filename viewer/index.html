@@ -79,6 +79,7 @@ import { unzipSync, strFromU8 } from 'fflate';
 const $ = id => document.getElementById(id);
 const stage = $('stage'), say = t => { $('say').textContent = t; };
 const nf = (v, d = 0) => v.toLocaleString('uk', { minimumFractionDigits: d, maximumFractionDigits: d });
+addEventListener('error', e => say('Помилка переглядача: ' + e.message));
 const inApp = new URLSearchParams(location.search).get('app');
 if (inApp) document.body.className = 'app';
 const pause = () => new Promise(r => setTimeout(r));
