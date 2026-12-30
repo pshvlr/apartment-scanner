@@ -18,6 +18,14 @@ struct PreviewApp: App {
                 case "scan", "mirror", "check", "find": ScanView(store: store, room: Demo.kitchen)
                 case "viewer": ViewerScreen(request: ViewRequest(title: "Моя квартира", rooms: store.rooms))
                 case "room": ViewerScreen(request: ViewRequest(title: "Спальня", rooms: [store.rooms.last!])) { _ in }
+                case "plan": PlanScreen()
+                case "wall": PlanScreen(only: "Вітальня", selected: .wall(room: "Вітальня", index: 0))
+                case "door": PlanScreen(only: "Вітальня", selected: Demo.door(store))
+                case "pdf": Canvas { context, size in
+                    let k = size.width / 842
+                    context.scaleBy(x: k, y: k)
+                    context.withCGContext { PlanPDF.draw($0, CGRect(x: 0, y: 0, width: 842, height: 595), store.rooms) }
+                }
                 default: HomeView()
                 }
             }
@@ -55,16 +63,50 @@ enum Demo {
     static func room(_ name: String, x: Float, w: Float, d: Float, holes: Bool = false) -> (Room, Mesh) {
         var room = Room(id: name, name: name, space: 0, quality: .medium, updatedAt: Date())
         let mesh = mesh(x: x, w: w, d: d, holes: holes)
-        room.take(.find(in: mesh, around: SIMD2(x + w / 2, d / 2)))
+        room.take(.find(in: mesh, eyes: [SIMD2(x + w / 2, d / 2)]))
         room.photoShare = 0.86
         return (room, mesh)
+    }
+
+    /// Г-подібна кімната з дверима, вікном і розміром за рулеткою.
+    static func living() -> (Room, Mesh) {
+        let ex = SIMD3<Float>(1, 0, 0), ey = SIMD3<Float>(0, 1, 0), ez = SIMD3<Float>(0, 0, 1), z: Float = -4.1
+        func cut(_ m: Mesh, _ hole: (SIMD3<Float>) -> Bool) -> Mesh {
+            var out = m
+            out.indices = []; out.faceClasses = []
+            for f in 0..<m.triangleCount where !hole(m.face(f).center) {
+                out.indices += m.indices[(f * 3)..<(f * 3 + 3)]; out.faceClasses.append(m.faceClasses[f])
+            }
+            return out
+        }
+        // 5,6 × 4 м без кута 1,6 × 1,4 м
+        func corner(_ p: SIMD3<Float>) -> Bool { p.x > 4 && p.z < z + 1.4 }
+        var m = cut(plate(SIMD3(0, 0, z), ez, ex, 4, 5.6, 2), corner)
+        m.append(cut(plate(SIMD3(0, 2.5, z), ex, ez, 5.6, 4, 3), corner))
+        m.append(plate(SIMD3(0, 0, z), ey, ez, 2.5, 4, 1))
+        m.append(cut(plate(SIMD3(0, 0, z), ex, ey, 4, 2.5, 1)) { $0.x > 1 && $0.x < 2.8 && $0.y > 0.9 && $0.y < 2.1 })
+        m.append(plate(SIMD3(1, 0.9, z), ex, ey, 1.8, 1.2, 6))
+        m.append(plate(SIMD3(4, 0, z), ez, ey, 1.4, 2.5, 1))
+        m.append(plate(SIMD3(4, 0, z + 1.4), ex, ey, 1.6, 2.5, 1))
+        m.append(plate(SIMD3(5.6, 0, z + 1.4), ez, ey, 2.6, 2.5, 1))
+        m.append(cut(plate(SIMD3(0, 0, z + 4), ey, ex, 2.5, 5.6, 1)) { $0.x > 4.4 && $0.x < 5.3 && $0.y < 2.05 })
+        m.append(plate(SIMD3(4.4, 0, z + 3.9), ez, ex, 0.5, 0.9, 2))
+        var room = Room(id: "Вітальня", name: "Вітальня", space: 0, quality: .medium, updatedAt: Date())
+        room.take(.find(in: m, eyes: [SIMD2(2, z + 2), SIMD2(4.8, z + 2.6)]))
+        room.photoShare = 0.9
+        room.setTape(room.points.count - 1, length: 3.98)
+        return (room, m)
+    }
+
+    static func door(_ store: FlatStore) -> FlatPlan.Hit? {
+        store.rooms.first { $0.id == "Вітальня" }?.planOpenings.first { $0.kind == .door }.map { .mark(room: "Вітальня", id: $0.id) }
     }
 
     static var kitchen: Room { room("Кухня", x: 4, w: 3, d: 3.2, holes: true).0 }
 
     static func store() -> FlatStore {
         let store = FlatStore()
-        for (room, mesh) in [room("Спальня", x: 0, w: 3.8, d: 2.6), room("Коридор", x: 4, w: 1.6, d: 3.2, holes: true)] {
+        for (room, mesh) in [living(), room("Спальня", x: 0, w: 3.8, d: 2.6), room("Коридор", x: 4, w: 1.6, d: 3.2, holes: true)] {
             try? store.write(room, mesh: mesh)
         }
         store.reload()
@@ -89,6 +131,7 @@ final class ScanSession: ObservableObject {
     @Published var eye = SIMD2<Float>(5.4, 1.8)
     @Published var forward = SIMD2<Float>(0, -1)
     @Published var isMarkingMirror = false
+    @Published var markKind = Opening.Kind.mirror
     @Published var mirrorFrame: Opening?
     @Published var mirrorFirstPoint: CGPoint?
     @Published var mirrorCorners: [CGPoint] = []
@@ -117,11 +160,9 @@ final class ScanSession: ObservableObject {
     func giveUpFinding() {}
     func continueRoom() {}
     func answer(_ o: Opening, isMirror: Bool) {}
-    func startMirror(_ o: Opening? = nil) {}
+    func startMirror(_ o: Opening? = nil, kind: Opening.Kind = .mirror) {}
     func cancelMirror() {}
     func saveMirror() {}
     func tapMirror(_ p: CGPoint) {}
     func dragCorner(_ i: Int, to p: CGPoint) {}
 }
-
-struct ProbeView: View { var body: some View { Text("Проба") } }

@@ -10,7 +10,7 @@ struct HomeView: View {
     @State private var newName = ""
     @State private var deleting: Room?
     @State private var showsOld = false
-    @State private var showsProbe = false
+    @State private var showsPlan = false
 
     private var hasLidar: Bool {
         ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification)
@@ -30,7 +30,6 @@ struct HomeView: View {
             .toolbar {
                 Menu {
                     Button("Скани версії 0.1", systemImage: "archivebox") { showsOld = true }
-                    Button("Проба автоплану", systemImage: "testtube.2") { showsProbe = true }
                 } label: {
                     Image(systemName: "ellipsis.circle").accessibilityLabel("Ще")
                 }
@@ -52,7 +51,7 @@ struct HomeView: View {
             }
         }
         .sheet(isPresented: $showsOld) { OldScansView() }
-        .fullScreenCover(isPresented: $showsProbe) { ProbeView() }
+        .fullScreenCover(isPresented: $showsPlan) { PlanScreen() }
         .alert("Назва кімнати", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Назва", text: $newName)
             Button("Зберегти") {
@@ -80,10 +79,20 @@ struct HomeView: View {
     }
 
     @ViewBuilder private var flat: some View {
-        PlanDrawing(rooms: store.rooms)
-            .frame(height: 260)
+        Button { showsPlan = true } label: {
+            VStack(spacing: 0) {
+                PlanDrawing(rooms: store.rooms).frame(height: 240)
+                HStack {
+                    Text("Розміри, двері й PDF").fontWeight(.semibold)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                }
+                .foregroundStyle(Color.blue1)
+                .padding(.horizontal, 18).frame(minHeight: 48)
+            }
             .background(.white, in: RoundedRectangle(cornerRadius: 20))
-            .accessibilityLabel("План знятих кімнат")
+        }
+        .buttonStyle(.plain)
         if Set(store.rooms.map(\.space)).count > 1 {
             Text("Деякі кімнати зняті окремо, тому на плані вони стоять поруч, а не на своїх місцях.")
                 .font(.subheadline).foregroundStyle(Color.quiet)
@@ -150,7 +159,7 @@ private struct RoomRow: View {
 
     private var details: String {
         if let problem = room.problem { return problem }
-        let size = room.box.map { ", \(metres($0.width)) × \(metres($0.depth)) м" } ?? ""
+        let size = room.sizeText.map { ", " + $0 } ?? ""
         return "Знято \(percent(room.coverage))\(size)"
     }
 }
@@ -176,7 +185,7 @@ struct PrepareView: View {
                         tip("lightbulb", "Увімкніть світло", "У темряві камера губить місце")
                         tip("curtains.open", "Розсуньте штори", "Інакше вікно не потрапить на план")
                         tip("door.left.hand.open", "Відчиніть двері", "Кімнати з'єднаються через них")
-                        tip("rectangle.portrait", "Є дзеркало?", "Під час зйомки торкніться «Дзеркало» і позначте два кути")
+                        tip("rectangle.portrait", "Є дзеркало?", "Під час зйомки торкніться «Позначити» і вкажіть два кути")
                         if !store.rooms.isEmpty {
                             tip("figure.walk", "Почніть там, де вже знімали", "Телефон упізнає місце, і кімнати стануть поруч")
                         }

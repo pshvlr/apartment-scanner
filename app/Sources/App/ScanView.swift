@@ -104,8 +104,12 @@ struct ScanView: View {
             banner(symbol: hint.symbol, title: hint.title, details: hint.details)
         }
         HStack {
-            Button { session.startMirror() } label: {
-                Label("Дзеркало", systemImage: "rectangle.portrait")
+            Menu {
+                Button("Дзеркало", systemImage: "rectangle.portrait") { session.startMirror() }
+                Button("Двері", systemImage: "door.left.hand.open") { session.startMirror(kind: .door) }
+                Button("Вікно", systemImage: "window.vertical.closed") { session.startMirror(kind: .window) }
+            } label: {
+                Label("Позначити", systemImage: "viewfinder")
                     .labelStyle(.titleAndIcon).fontWeight(.semibold)
                     .padding(.horizontal, 16).frame(minHeight: 44)
                     .background(Color.glass, in: Capsule())
@@ -170,7 +174,7 @@ private struct MirrorOverlay: View {
                 .background(Color.mark, in: RoundedRectangle(cornerRadius: 16))
                 Spacer()
                 if session.mirrorFrame != nil {
-                    Button("Зберегти дзеркало") { session.saveMirror() }.buttonStyle(BigButton())
+                    Button("Зберегти \(names.0)") { session.saveMirror() }.buttonStyle(BigButton())
                 }
                 Button("Скасувати") { session.cancelMirror() }.buttonStyle(BigButton(kind: .white))
             }
@@ -180,11 +184,19 @@ private struct MirrorOverlay: View {
 
     private var title: String {
         if session.mirrorFrame != nil { return "Поправте кути" }
-        return session.mirrorFirstPoint == nil ? "Торкніться кута дзеркала" : "Тепер протилежного кута"
+        return session.mirrorFirstPoint == nil ? "Торкніться кута \(names.1)" : "Тепер протилежного кута"
     }
     private var details: String {
         if session.mirrorFrame != nil { return "Тягніть жовті кружки. Можна підійти ближче." }
-        return "Краще по рамі або стіні біля неї, не по самому склу"
+        return session.markKind == .mirror
+            ? "Краще по рамі або стіні біля неї, не по самому склу" : "Краще по рамі або стіні біля неї, не крізь отвір"
+    }
+    private var names: (String, String) {
+        switch session.markKind {
+        case .door: ("двері", "дверей")
+        case .window: ("вікно", "вікна")
+        default: ("дзеркало", "дзеркала")
+        }
     }
 }
 
@@ -210,11 +222,13 @@ private struct CheckView: View {
                     LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 14) {
                         fact("Полігони", percent(room.coverage))
                         fact("Фото", percent(room.photoShare))
-                        fact("Розмір", room.box.map { "\(metres($0.width)) × \(metres($0.depth)) м" } ?? "складна форма")
+                        fact("Розмір", room.sizeText ?? "складна форма")
                         fact("Стеля", room.height.map { "\(metres($0)) м" } ?? "не знято")
                     }
                     let mirrors = room.openings.filter(\.isMirror).count
                     if mirrors > 0 { Text("Позначено дзеркал: \(mirrors)").foregroundStyle(Color.quiet) }
+                    let marks = room.planOpenings, windows = marks.filter { $0.kind == .window }.count
+                    Text("Дверей на плані: \(marks.count - windows), вікон: \(windows). Поправити можна на плані.").foregroundStyle(Color.quiet)
                     Text("Кімнату вже збережено, її можна дозняти й пізніше.").font(.subheadline).foregroundStyle(Color.quiet)
                 }
                 .padding(20)

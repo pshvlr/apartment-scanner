@@ -12,6 +12,27 @@ final class FlatStore: ObservableObject {
         try? FileManager.default.createDirectory(
             at: root.appendingPathComponent("rooms"), withIntermediateDirectories: true)
         reload()
+        remeasure()
+    }
+
+    /// Кімнати з версії 0.2 не мають контуру, дверей і вікон. Рахуємо їх зі збереженої сітки, знімати наново не треба.
+    private func remeasure() {
+        let old = rooms.filter { $0.outline == nil && !$0.photos.isEmpty }
+        guard !old.isEmpty else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            for room in old {
+                guard let mesh = try? mesh(room), mesh.triangleCount > 0 else { continue }
+                let shape = RoomShape.find(in: mesh, eyes: room.photos.map(\.eye))
+                DispatchQueue.main.sync {
+                    // Поки рахували, кімнату могли перейменувати, дозняти або видалити.
+                    guard var now = try? Self.read(folder(room.id)), now.updatedAt == room.updatedAt else { return }
+                    now.take(shape)
+                    now.outline = now.outline ?? []
+                    try? write(now)
+                    reload()
+                }
+            }
+        }
     }
 
     func reload() {
@@ -68,6 +89,11 @@ final class FlatStore: ObservableObject {
     func rename(_ room: Room, to name: String) {
         var room = room
         room.name = name
+        try? write(room)
+        reload()
+    }
+
+    func update(_ room: Room) {
         try? write(room)
         reload()
     }

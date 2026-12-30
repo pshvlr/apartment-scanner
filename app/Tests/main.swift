@@ -82,11 +82,12 @@ func room(skipBack: Bool = false, mirrorHole: Bool = false) -> Mesh {
 }
 let centre = spin(2, 0, 1.5), mid = SIMD2(centre.x, centre.z)
 
-let whole = RoomShape.find(in: room(), around: mid)
+let whole = RoomShape.find(in: room(), eyes: [mid])
 let dims = [whole.box?.width ?? 0, whole.box?.depth ?? 0].sorted()
 check(abs(dims[0] - 3) < 0.02 && abs(dims[1] - 4) < 0.02, "розміри кімнати: \(dims)")
 check(abs((whole.height ?? 0) - 2.5) < 0.02 && abs(whole.floor) < 0.02, "висота стелі: \(whole.height ?? 0)")
 check(whole.coverage > 0.99 && whole.gaps.isEmpty, "повна кімната знята на 100%: \(whole.coverage)")
+check(whole.outline.count == 4 && FlatPlan.signedArea(whole.outline) > 0, "чотири кути за годинниковою стрілкою")
 for i in 0..<4 {
     let w = whole.wall(i)!
     check(w.distance(centre) > 1.4 && w.width > 2.9 && w.width < 4.1, "стіна \(i) дивиться всередину")
@@ -95,7 +96,7 @@ for i in 0..<4 {
 // Однієї стіни немає, лише її край 1,5 м.
 var partial = room(skipBack: true)
 partial.append(plate(SIMD3(0, 0, 3), ey, ex, 2.5, 1.5, 1))
-let bad = RoomShape.find(in: partial, around: mid)
+let bad = RoomShape.find(in: partial, eyes: [mid])
 check(bad.walls.filter(\.isMissing).count == 1, "помічено одну незняту стіну: \(bad.walls.map(\.share))")
 check(bad.coverage < 0.95 && bad.gaps.count > 100, "незняті клітинки позначено: \(bad.gaps.count)")
 let gapsRight = bad.gaps.allSatisfy { let q = $0.point; return abs(-q.x * sin(turn) + q.z * cos(turn) - 3) < 0.05 }
@@ -122,7 +123,7 @@ for f in 0..<ghostWall.triangleCount {
         sights.add(c, from: eyeAtDoor); others += 1
     }
 }
-let shape = RoomShape.find(in: ghostly, around: mid)
+let shape = RoomShape.find(in: ghostly, eyes: [mid])
 let found = shape.suspects(in: ghostly, sights: sights, known: [])
 let small = found.first { abs($0.width - 0.5) < 0.25 && abs($0.height - 0.8) < 0.25 }
 check(found.count >= 1 && small != nil, "застосунок сам знайшов мале дзеркало: \(found.map { [$0.width, $0.height] })")
@@ -159,7 +160,7 @@ let one = room()
 let again = one.merged(over: one)
 check(again.triangleCount == one.triangleCount, "повторна зйомка не подвоює полігони")
 let healed = partial.merged(over: room())
-check(RoomShape.find(in: healed, around: mid).walls.allSatisfy { !$0.isMissing }, "дозняте доповнює старе")
+check(RoomShape.find(in: healed, eyes: [mid]).walls.allSatisfy { !$0.isMissing }, "дозняте доповнює старе")
 let copy = try Mesh(encoded: one.encoded())
 check(copy.positions == one.positions && copy.indices == one.indices && copy.faceClasses == one.faceClasses, "сітка читається з файлу без змін")
 check((try? Mesh(encoded: one.encoded().dropLast(3))) == nil, "обрізаний файл дає помилку")
@@ -176,6 +177,86 @@ let sameCorners = cornersBefore.allSatisfy { a in moved.corners.contains { abs($
 check(sameCorners && moved.placement.isIdentity, "зсув кімнати не псує її кути")
 let decoded = try JSONDecoder().decode(Room.self, from: JSONEncoder().encode(moved))
 check(decoded == moved, "кімната зберігається і читається")
+
+// MARK: Г-подібна кімната 5,6 × 4 м без кута 1,6 × 1,4 м, із дверима, вікном і сусідньою кімнатою за дверима.
+
+func lRoom() -> Mesh {
+    var m = plate(.zero, ez, ex, 4, 5.6, 2) { z, x in x > 4 && z < 1.4 }
+    m.append(plate(SIMD3(0, 2.5, 0), ex, ez, 5.6, 4, 3) { x, z in x > 4 && z < 1.4 })
+    m.append(plate(.zero, ey, ez, 2.5, 4, 1))
+    m.append(plate(.zero, ex, ey, 4, 2.5, 1) { x, y in x > 1 && x < 2.8 && y > 0.9 && y < 2.1 })
+    m.append(plate(SIMD3(1, 0.9, -0.1), ex, ey, 1.8, 1.2, 6))            // скло в отворі
+    m.append(plate(SIMD3(4, 0, 0), ez, ey, 1.4, 2.5, 1))
+    m.append(plate(SIMD3(4, 0, 1.4), ex, ey, 1.6, 2.5, 1))
+    m.append(plate(SIMD3(5.6, 0, 1.4), ez, ey, 2.6, 2.5, 1))
+    m.append(plate(SIMD3(0, 0, 4), ey, ex, 2.5, 5.6, 1) { y, x in x > 4.4 && x < 5.3 && y < 2.05 })
+    // Сусідня кімната крізь двері: підлога, стеля й дальня стіна.
+    m.append(plate(SIMD3(4, 0, 4), ez, ex, 2, 1.6, 2))
+    m.append(plate(SIMD3(4, 2.5, 4.1), ex, ez, 1.6, 1.9, 3))
+    m.append(plate(SIMD3(4, 0, 6), ey, ex, 2.5, 1.6, 1))
+    return m
+}
+let stood = [spin(2, 0, 2), spin(4.8, 0, 2.6)].map { SIMD2($0.x, $0.z) }
+let bent = RoomShape.find(in: lRoom(), eyes: stood)
+let sizes = bent.outline.indices.map { FlatPlan.long(bent.outline[($0 + 1) % bent.outline.count] - bent.outline[$0]) }.sorted()
+check(bent.outline.count == 6 && zip(sizes, [1.4, 1.6, 2.6, 4, 4, 5.6] as [Float]).allSatisfy { abs($0 - $1) < 0.03 }, "Г-подібна кімната має шість стін: \(sizes)")
+check(abs(FlatPlan.signedArea(bent.outline) - 20.16) < 0.3, "площа Г-подібної кімнати: \(FlatPlan.signedArea(bent.outline))")
+let doors = bent.found.filter { $0.kind == .door }, windows = bent.found.filter { $0.kind == .window }
+check(doors.count == 1 && abs(doors[0].width - 0.9) < 0.12, "знайдено одні двері: \(doors.map(\.width))")
+check(windows.count == 1 && abs(windows[0].width - 1.8) < 0.12, "знайдено одне вікно: \(windows.map(\.width))")
+if let d = doors.first {
+    let c = d.point((d.a0 + d.a1) / 2, 0), want = spin(4.85, 0, 4)
+    check(abs(c.x - want.x) + abs(c.z - want.z) < 0.15, "двері на своєму місці")
+}
+
+var living = Room(id: "l", name: "Вітальня", space: 0, quality: .low, updatedAt: Date())
+living.take(bent)
+let plan = FlatPlan([living])
+check(plan.shapes.first?.marks.count == 2 && abs(plan.area - 20.16) < 0.3, "план: кімната, двері й вікно")
+let long = (0..<living.points.count).max { plan.shapes[0].length($0) < plan.shapes[0].length($1) }!
+var measured = living
+measured.setTape(long, length: 5.8)
+let fixed = FlatPlan([measured])
+check(abs(fixed.shapes[0].length(long) - 5.8) < 0.001 && measured.isTaped(long), "рулетка виправляє довжину стіни")
+let square = zip(fixed.shapes[0].points.indices, fixed.shapes[0].points).allSatisfy { i, _ in
+    let s = fixed.shapes[0], a = s.end(i) - s.points[i], b = s.end((i + 1) % 6) - s.points[(i + 1) % 6]
+    return abs(a.x * b.x + a.y * b.y) < 0.02
+}
+check(square && fixed.shapes[0].marks.count == 2, "після рулетки кути прямі, двері на місці")
+measured.placement = there
+measured.settle()
+check(abs(FlatPlan([measured]).shapes[0].length(long) - 5.8) < 0.01 && measured.found?.count == 2, "рулетка переживає зсув кімнати")
+measured.take(bent)
+measured.setTape(long, length: nil)
+check((measured.tapes ?? []).allSatisfy { $0.length != 5.8 } || measured.tapes?.count == 1, "розмір зі скану можна повернути")
+
+// Сусід праворуч: стіна має посунутися ліворуч, а не в нього.
+var right = Room(id: "r", name: "Сусідня", space: 0, quality: .low, updatedAt: Date()), left = right
+left.id = "a"
+func square(_ x0: Float, _ x1: Float) -> [SIMD2<Float>] { [SIMD2(x0, 0), SIMD2(x1, 0), SIMD2(x1, 3), SIMD2(x0, 3)] }
+left.outline = square(0, 4); left.box = RoomBox(x0: 0, x1: 4, z0: 0, z1: 3)
+right.outline = square(4.1, 8); right.box = RoomBox(x0: 4.1, x1: 8, z0: 0, z1: 3)
+let pushed = FlatPlan.taped(left, wall: 0, length: 4.5, among: [left, right])
+check(abs(pushed.taped[0].x + 0.5) < 0.001 && abs(pushed.taped[1].x - 4) < 0.001, "стіна сунеться у вільний бік")
+let pair = FlatPlan([left, right])
+check(pair.hit(SIMD2(2, 0.1), within: 0.3) == .wall(room: "a", index: 0), "дотик обирає стіну")
+
+var edited = living
+if let d = edited.planOpenings.first(where: { $0.kind == .door }) {
+    var wide = d
+    wide.a0 += 1.5; wide.a1 += 1.5
+    edited.change(d, to: wide)
+    check(edited.planOpenings.filter { $0.kind == .door }.count == 1, "посунуті двері не подвоюються")
+    edited.change(wide, to: nil)
+    check(edited.planOpenings.allSatisfy { $0.kind != .door }, "прибрані двері не повертаються")
+}
+check(edited.add(.window, toWall: long) != nil, "вікно додається на стіну")
+
+// Запис версії 0.2 без нових полів.
+var before = try JSONSerialization.jsonObject(with: JSONEncoder().encode(living)) as! [String: Any]
+for key in ["outline", "found", "tapes"] { before[key] = nil }
+let legacy = try JSONDecoder().decode(Room.self, from: JSONSerialization.data(withJSONObject: before))
+check(legacy.outline == nil && legacy.points.count == 4 && legacy.corners.count == 4, "кімнати з версії 0.2 читаються")
 
 // Підказки. Дивимося вздовж −Z: праворуч +X.
 let ahead = SIMD2<Float>(0, -1)

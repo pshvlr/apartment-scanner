@@ -32,6 +32,7 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
     @Published var forward = SIMD2<Float>(0, -1)
 
     // Рамка дзеркала, яку зараз ставить людина.
+    @Published private(set) var markKind = Opening.Kind.mirror
     @Published var isMarkingMirror = false
     @Published var mirrorFrame: Opening?
     @Published var mirrorFirstPoint: CGPoint?
@@ -62,8 +63,8 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
     private var touched = Set<UUID>()
     private var sights = Sights()
     private var photoCells = Set<SIMD3<Int32>>()
-    private var eyeSum = SIMD2<Float>(0, 0)
-    private var eyeCount: Float = 0
+    /// Де стояла людина, через кожні 20 см.
+    private var eyes: [SIMD2<Float>] = []
     private var gaps: [(point: SIMD3<Float>, wall: Int)] = []
     private var missing = Set<Int>()
     private var liveShape: RoomShape?
@@ -163,7 +164,7 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
         baseRoom = next
         shots = []; photoCount = next.photos.count
         touched = []; sights = Sights(); photoCells = []
-        eyeSum = .zero; eyeCount = 0
+        eyes = next.photos.map(\.eye)
         gaps = []; missing = []; liveShape = nil; liveRoom = nil
         coverage = next.coverage
         suspects = []; roomStart = nil; hints = HintFilter(); hint = nil
@@ -223,7 +224,7 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
             eye = SIMD2(now.columns.3.x, now.columns.3.z)
             let f = SIMD2(-now.columns.2.x, -now.columns.2.z)
             if simd_length(f) > 0.3 { forward = simd_normalize(f) }
-            eyeSum += eye; eyeCount += 1
+            if eyes.allSatisfy({ simd_distance($0, eye) > 0.2 }) { eyes.append(eye) }
             let depth = readDepth(frame, forPhoto: false)
             let next = hints.update(chooseHint(depth, speed, frame.timestamp), at: frame.timestamp)
             if next != hint { hint = next }
@@ -354,17 +355,15 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
         frame.anchors.compactMap { $0 as? ARMeshAnchor }.filter { touched.contains($0.identifier) }
     }
 
-    private var middleEye: SIMD2<Float>? { eyeCount > 0 ? eyeSum / eyeCount : nil }
-
     private func analyse(_ frame: ARFrame) {
         guard !isAnalysing else { return }
         isAnalysing = true
-        let anchors = meshAnchors(frame), center = middleEye
+        let anchors = meshAnchors(frame), stood = eyes
         let openings = room.openings, sights = sights, id = room.id
         mathQueue.async { [self] in
             let mesh = Self.mesh(from: anchors).free(of: claimed).merged(over: baseMesh)
                 .withMirrors(openings, sights: sights, eyes: [])
-            let shape = RoomShape.find(in: mesh, around: center)
+            let shape = RoomShape.find(in: mesh, eyes: stood)
             DispatchQueue.main.async {
                 self.isAnalysing = false
                 guard self.room.id == id, self.state == .scanning else { return }
@@ -414,7 +413,8 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: Дзеркало
 
-    func startMirror(_ frame: Opening? = nil) {
+    func startMirror(_ frame: Opening? = nil, kind: Opening.Kind = .mirror) {
+        markKind = kind
         isMarkingMirror = true
         mirrorFrame = frame
         mirrorPoint = nil; mirrorFirstPoint = nil; mirrorCorners = []; mirrorMessage = nil
@@ -428,7 +428,10 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
 
     func saveMirror() {
         guard var frame = mirrorFrame else { return }
-        frame.isMirror = true
+        frame.isMirror = markKind == .mirror
+        frame.kind = markKind
+        // Двері стоять на підлозі, навіть якщо другий кут поставили трохи вище.
+        if markKind == .door, let floor = liveShape?.floor, abs(frame.y0 - floor) < 0.5 { frame.y0 = floor }
         room.openings.removeAll { $0.id == frame.id }
         room.openings.append(frame)
         cancelMirror()
@@ -482,7 +485,7 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
             if let p = hit(wall, at) { found.append((wall, simd_distance(p, ray.origin))) }
         }
         if let shape = liveShape {
-            for i in 0..<4 {
+            for i in shape.outline.indices {
                 if let wall = shape.wall(i), wall.distance(ray.origin) > 0 { add(wall) }
             }
         }
@@ -492,10 +495,16 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
             var d = SIMD2(n.x, n.z)
             guard simd_length(d) > 0.5 else { continue }
             d = simd_normalize(d)
+            // Дверцята шафи паралельні стінам, тож вирівнюємо грубу площину за осями кімнати.
+            if let shape = liveShape, !shape.outline.isEmpty {
+                let q = shape.local(SIMD3(d.x, 0, d.y)), axis = abs(q.x) > abs(q.y) ? SIMD2(q.x.sign == .minus ? -1 : 1, 0) : SIMD2<Float>(0, q.y.sign == .minus ? -1 : 1)
+                guard simd_dot(q, axis) > 0.9 else { continue }
+                let w = shape.world(axis.x, 0, axis.y)
+                d = SIMD2(w.x, w.z)
+            }
             if d.x * (ray.origin.x - p.x) + d.y * (ray.origin.z - p.z) < 0 { d = -d }
             add(Opening(
                 nx: d.x, nz: d.y, offset: d.x * p.x + d.y * p.z, a0: 0, a1: 0, y0: 0, y1: 0, isMirror: true))
-            break
         }
         return found.min { $0.1 < $1.1 }?.0
     }
@@ -588,7 +597,7 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
         room.anchor = Placement(m: Self.flat(anchor.transform))
         saveMapSoon()
 
-        let sights = sights, center = middleEye, cells = photoCells
+        let sights = sights, stood = eyes, cells = photoCells
         mathQueue.async { [self] in
             rawMesh = Self.mesh(from: anchors).free(of: claimed).merged(over: baseMesh)
             rawSights = sights
@@ -608,24 +617,24 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
             DispatchQueue.main.async {
                 self.room.photos = good
                 self.room.photoShare = share
-                self.process(center: center)
+                self.process(stood)
             }
         }
     }
 
-    private var lastCenter: SIMD2<Float>?
+    private var lastEyes: [SIMD2<Float>] = []
 
     /// Прибирає дзеркала, міряє кімнату і пише її на диск. Викликається знову після кожної відповіді.
-    private func process(center: SIMD2<Float>?) {
+    private func process(_ stood: [SIMD2<Float>]) {
         state = .saving
-        lastCenter = center
+        lastEyes = stood
         var room = room
         mathQueue.async { [self] in
             let mesh = rawMesh.withMirrors(room.openings, sights: rawSights, eyes: rawEyes)
-            let shape = RoomShape.find(in: mesh, around: center)
+            let shape = RoomShape.find(in: mesh, eyes: stood)
             room.take(shape)
             room.updatedAt = Date()
-            let found = shape.suspects(in: mesh, sights: rawSights, known: room.openings)
+            let found = shape.suspects(in: mesh, sights: rawSights, known: room.openings.filter { $0.kind != .nothing })
             var problem: String?
             do { try store.write(room, mesh: mesh) } catch { problem = error.localizedDescription }
             DispatchQueue.main.async { [room] in
@@ -641,7 +650,7 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
         var opening = opening
         opening.isMirror = isMirror
         room.openings.append(opening)
-        process(center: lastCenter)
+        process(lastEyes)
     }
 
     func continueRoom() {

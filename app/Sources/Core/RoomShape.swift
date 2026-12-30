@@ -8,7 +8,7 @@ struct RoomBox: Codable, Equatable {
     var area: Float { width * depth }
 }
 
-/// Що відомо про стіну. Порядок стін: x0, x1, z0, z1.
+/// Що відомо про стіну. Стіна i йде від кута i до наступного кута контуру.
 struct WallState: Codable, Equatable {
     /// Частка стіни, яку закривають полігони (самої стіни або меблів перед нею).
     var share: Float
@@ -22,6 +22,14 @@ struct Opening: Codable, Equatable, Identifiable {
     var nx: Float, nz: Float, offset: Float
     var a0: Float, a1: Float, y0: Float, y1: Float
     var isMirror: Bool
+    /// Що людина позначила на плані. nil у старих записах: дзеркало або прохід.
+    var kind: Kind?
+
+    enum Kind: String, Codable {
+        case mirror, door, window
+        /// Застосунок помилився, на плані цього місця не показувати.
+        case nothing
+    }
 
     var width: Float { a1 - a0 }
     var height: Float { y1 - y0 }
@@ -112,7 +120,12 @@ struct Sights {
 /// Форма кімнати і те, наскільки вона знята. Рахується із сітки.
 struct RoomShape {
     var angle: Float = 0
+    /// Кути кімнати в її осях, за годинниковою стрілкою, якщо z дивиться вниз.
+    var outline: [SIMD2<Float>] = []
+    /// Прямокутник довкола контуру.
     var box: RoomBox?
+    /// Двері й вікна, які застосунок знайшов сам.
+    var found: [Opening] = []
     var floor: Float = 0
     /// Немає, поки не знято стелю.
     var height: Float?
@@ -134,21 +147,31 @@ struct RoomShape {
 
     /// Уся стіна як рамка, нормаль усередину.
     func wall(_ i: Int) -> Opening? {
-        guard let b = box else { return nil }
-        let c = cos(angle), s = sin(angle)
-        let n: (Float, Float, Float) = [(c, s, b.x0), (-c, -s, -b.x1), (-s, c, b.z0), (s, -c, -b.z1)][i]
+        guard outline.indices.contains(i) else { return nil }
+        let a = outline[i], b = outline[(i + 1) % outline.count]
+        let d = b - a, l = (d.x * d.x + d.y * d.y).squareRoot()
+        guard l > 1e-4 else { return nil }
+        let n = SIMD2(-d.y / l, d.x / l), c = cos(angle), s = sin(angle)
         var out = Opening(
-            nx: n.0, nz: n.1, offset: n.2, a0: 0, a1: 0, y0: floor, y1: floor + (height ?? 2.4), isMirror: false)
-        let ends = i < 2
-            ? [world(i == 0 ? b.x0 : b.x1, 0, b.z0), world(i == 0 ? b.x0 : b.x1, 0, b.z1)]
-            : [world(b.x0, 0, i == 2 ? b.z0 : b.z1), world(b.x1, 0, i == 2 ? b.z0 : b.z1)]
-        let a = ends.map(out.along)
-        out.a0 = min(a[0], a[1]); out.a1 = max(a[0], a[1])
+            nx: n.x * c - n.y * s, nz: n.x * s + n.y * c, offset: n.x * a.x + n.y * a.y, a0: 0, a1: 0,
+            y0: floor, y1: floor + (height ?? 2.4), isMirror: false)
+        let ends = [out.along(world(a.x, 0, a.y)), out.along(world(b.x, 0, b.y))]
+        out.a0 = min(ends[0], ends[1]); out.a1 = max(ends[0], ends[1])
         return out
     }
 
-    /// - center: де стояла людина (x, z). Стіни шукаємо довкола цієї точки.
-    static func find(in mesh: Mesh, around center: SIMD2<Float>?) -> RoomShape {
+    func contains(_ q: SIMD2<Float>) -> Bool {
+        var inside = false
+        for i in outline.indices {
+            let a = outline[i], b = outline[(i + 1) % outline.count]
+            if (a.y > q.y) != (b.y > q.y), q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x) { inside.toggle() }
+        }
+        return inside
+    }
+
+    /// - eyes: де стояла людина (x, z). Кімната довкола цих точок.
+    static func find(in mesh: Mesh, eyes: [SIMD2<Float>]) -> RoomShape {
+        let center = eyes.isEmpty ? nil : eyes.reduce(SIMD2<Float>.zero, +) / Float(eyes.count)
         var out = RoomShape()
         let n = mesh.triangleCount
         guard n > 0 else { return out }
@@ -225,68 +248,86 @@ struct RoomShape {
             let wall = near(peaks[chosen].k)
             return wall.reduce(0) { $0 + $1.at * $1.area } / wall.reduce(0) { $0 + $1.area }
         }
-        if let x0 = side(0, 1), let x1 = side(0, -1), let z0 = side(1, 1), let z1 = side(1, -1),
+        let flat = zip(faces, mesh.faceClasses).map { f, kind -> Outline.Face in
+            let p = out.local(f.center), n = out.local(f.normal)
+            return .init(
+                x: p.x, y: f.center.y - out.floor, z: p.y, nx: n.x, ny: f.normal.y, nz: n.y, area: f.area, kind: kind)
+        }
+        if let h = out.height,
+            let outline = Outline(faces: flat, height: h, eyes: eyes.map { out.local(SIMD3($0.x, 0, $0.y)) }) {
+            out.outline = outline.points
+        } else if let x0 = side(0, 1), let x1 = side(0, -1), let z0 = side(1, 1), let z1 = side(1, -1),
             x1 - x0 > 0.8, z1 - z0 > 0.8 {
-            out.box = RoomBox(x0: x0, x1: x1, z0: z0, z1: z1)
-            out.measure(faces)
-        } else {
+            // Стелі ще немає: найближчі великі площини з чотирьох боків.
+            out.outline = [SIMD2(x0, z0), SIMD2(x1, z0), SIMD2(x1, z1), SIMD2(x0, z1)]
+        }
+        guard !out.outline.isEmpty else {
             out.measureSectors(faces, center: center)
+            return out
+        }
+        out.box = RoomBox(
+            x0: out.outline.map(\.x).min()!, x1: out.outline.map(\.x).max()!,
+            z0: out.outline.map(\.y).min()!, z1: out.outline.map(\.y).max()!)
+        out.measure(flat)
+        out.found = Outline.gaps(out.outline, flat, height: out.height ?? 2.4).compactMap { gap in
+            guard var o = out.wall(gap.edge) else { return nil }
+            // Уздовж краю міряли від меншої координати, а в рамки вісь може йти навпаки.
+            let a = out.outline[gap.edge], b = out.outline[(gap.edge + 1) % out.outline.count]
+            let low = SIMD2(min(a.x, b.x), min(a.y, b.y)), along = abs(a.x - b.x) > abs(a.y - b.y) ? SIMD2<Float>(1, 0) : SIMD2(0, 1)
+            let ends = [gap.from, gap.to].map { t -> Float in
+                let p = low + along * t
+                return o.along(out.world(p.x, 0, p.y))
+            }
+            o.a0 = min(ends[0], ends[1]); o.a1 = max(ends[0], ends[1])
+            o.y0 = out.floor + gap.y0; o.y1 = out.floor + gap.y1
+            o.kind = gap.isWindow ? .window : .door
+            return o
         }
         return out
     }
 
     /// Ділить стіни й підлогу на клітинки 20 см і дивиться, де немає жодного полігона.
-    private mutating func measure(_ faces: [(center: SIMD3<Float>, normal: SIMD3<Float>, area: Float)]) {
+    private mutating func measure(_ faces: [Outline.Face]) {
         guard let b = box else { return }
-        let step = Self.cell
-        let top = min(height ?? 2.4, 2.6)
-        let rows = max(1, Int(top / step))
-        let lengths = [b.depth, b.depth, b.width, b.width]
-        let columns = lengths.map { max(1, Int(($0 / step).rounded())) }
-        var seen = columns.map { [Bool](repeating: false, count: $0 * rows) }
-        let fw = columns[2], fd = columns[0]
+        let step = Self.cell, rows = max(1, Int(min(height ?? 2.4, 2.6) / step)), count = outline.count
+        let edges = (0..<count).map { i -> (a: SIMD2<Float>, d: SIMD2<Float>, length: Float, columns: Int) in
+            let a = outline[i], v = outline[(i + 1) % count] - a, l = max(1e-4, (v.x * v.x + v.y * v.y).squareRoot())
+            return (a, v / l, l, max(1, Int((l / step).rounded())))
+        }
+        var seen = edges.map { [Bool](repeating: false, count: $0.columns * rows) }
+        let fw = max(1, Int((b.width / step).rounded())), fd = max(1, Int((b.depth / step).rounded()))
         var ground = [Bool](repeating: false, count: fw * fd)
+        let inner = (0..<(fw * fd)).map { k in
+            contains(SIMD2(b.x0 + (Float(k % fw) + 0.5) / Float(fw) * b.width, b.z0 + (Float(k / fw) + 0.5) / Float(fd) * b.depth))
+        }
 
         for f in faces where f.area > 0 {
-            let q = local(f.center)
-            let inside = [q.x - b.x0, b.x1 - q.x, q.y - b.z0, b.z1 - q.y]
-            if inside.allSatisfy({ $0 > 0 }) {
-                let i = min(fw - 1, Int((q.x - b.x0) / b.width * Float(fw)))
-                let j = min(fd - 1, Int((q.y - b.z0) / b.depth * Float(fd)))
-                ground[j * fw + i] = true
-            }
-            for w in 0..<4 {
-                let along = w < 2 ? q.y - b.z0 : q.x - b.x0
-                guard along > -0.1, along < lengths[w] + 0.1 else { continue }
-                guard inside[w] > -0.2, inside[w] < 1, abs(f.normal.y) < 0.8 else { continue }
-                let row = Int(((f.center.y - floor) / step).rounded(.down))
-                guard row >= 0, row < rows else { continue }
-                let col = max(0, min(columns[w] - 1, Int(along / lengths[w] * Float(columns[w]))))
-                seen[w][row * columns[w] + col] = true
+            let i = Int(((f.x - b.x0) / b.width * Float(fw)).rounded(.down))
+            let j = Int(((f.z - b.z0) / b.depth * Float(fd)).rounded(.down))
+            if i >= 0, j >= 0, i < fw, j < fd { ground[j * fw + i] = true }
+            let row = Int((f.y / step).rounded(.down))
+            guard abs(f.ny) < 0.8, row >= 0, row < rows else { continue }
+            for (w, e) in edges.enumerated() {
+                let q = SIMD2(f.x, f.z) - e.a, along = q.x * e.d.x + q.y * e.d.y, inward = q.y * e.d.x - q.x * e.d.y
+                guard along > -0.1, along < e.length + 0.1, inward > -0.2, inward < 1 else { continue }
+                seen[w][row * e.columns + max(0, min(e.columns - 1, Int(along / e.length * Float(e.columns))))] = true
             }
         }
 
-        var done = ground.filter { $0 }.count, all = ground.count
+        var done = 0, all = 0
+        for k in ground.indices where inner[k] { all += 1; if ground[k] { done += 1 } }
         walls = []
         gaps = []
-        for w in 0..<4 {
+        for (w, e) in edges.enumerated() {
             let hit = seen[w].filter { $0 }.count
             done += hit; all += seen[w].count
             walls.append(WallState(share: Float(hit) / Float(seen[w].count)))
             for (i, ok) in seen[w].enumerated() where !ok {
-                let along = (Float(i % columns[w]) + 0.5) / Float(columns[w]) * lengths[w]
-                let y = floor + (Float(i / columns[w]) + 0.5) * step
-                let p: SIMD3<Float>
-                switch w {
-                case 0: p = world(b.x0, y, b.z0 + along)
-                case 1: p = world(b.x1, y, b.z0 + along)
-                case 2: p = world(b.x0 + along, y, b.z0)
-                default: p = world(b.x0 + along, y, b.z1)
-                }
-                gaps.append((p, w))
+                let p = e.a + e.d * ((Float(i % e.columns) + 0.5) / Float(e.columns) * e.length)
+                gaps.append((world(p.x, floor + (Float(i / e.columns) + 0.5) * step, p.y), w))
             }
         }
-        coverage = Float(done) / Float(all)
+        coverage = all > 0 ? Float(done) / Float(all) : 0
     }
 
     /// Для кімнати складної форми: у скількох із 36 напрямків довкола людини видно стіну.
@@ -305,8 +346,8 @@ struct RoomShape {
     /// Місця, крізь які видно щось за стіною: можливі дзеркала або проходи.
     func suspects(in mesh: Mesh, sights: Sights, known: [Opening]) -> [Opening] {
         var out: [Opening] = []
-        for w in 0..<4 {
-            guard let wall = wall(w) else { return [] }
+        for w in outline.indices {
+            guard let wall = wall(w), wall.width > 0.3 else { continue }
             var cells: [SIMD2<Int32>: Float] = [:]
             for f in 0..<mesh.triangleCount {
                 let (c, _, area) = mesh.face(f)
