@@ -284,7 +284,13 @@ final class FakeFlat: LocalFlat {
     init(_ rooms: [Room]) { self.rooms = rooms }
     func mesh(of room: Room) -> Data { Data([1, 2, 3]) }
     func photo(_ file: String, of room: Room) -> Data { Data([9]) }
-    func apply(_ edits: RoomEdits, to id: String) { for i in rooms.indices where rooms[i].id == id { rooms[i].edits = edits } }
+    var busy = false
+    func apply(_ new: AppSettings) -> Bool { settings = new; return true }
+    func apply(_ edits: RoomEdits, to room: Room) -> Bool {
+        if busy { return false }
+        for i in rooms.indices where rooms[i].id == room.id { rooms[i].edits = edits }
+        return true
+    }
 }
 let drive = FakeDrive()
 var cloudRoom = living
@@ -339,6 +345,47 @@ check(flat.settings.quality == .high && flat.settings.closest == 0.8 && flat.set
 check(drive.files["rooms/l/photos/a.jpg"] != nil, "фото йдуть лише з дозволу")
 let odd = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"quality":"ultra","maxPhotos":99999,"closest":"x","roomNames":[" "]}"#.utf8))
 check(odd.quality == .medium && odd.maxPhotos == 1000 && odd.closest == 0.6 && odd.roomNames.count == 8, "дивні налаштування не ламають застосунок")
+
+// Людина саме щось змінювала, коли прийшла правка з хмари.
+drive.edit(editsPath) { (e: inout RoomEdits) in e = flat.rooms[0].edits }
+try photoSync.run(flat)
+drive.edit(editsPath) { (e: inout RoomEdits) in e.name = "Пізніше" }
+flat.busy = true
+try photoSync.run(flat)
+let waited = flat.rooms[0].name
+flat.busy = false
+try photoSync.run(flat)
+check(waited == "Інша" && flat.rooms[0].name == "Пізніше", "відкладена правка доходить наступного разу")
+
+let key = "phone-test-key-phone-test-key-0000"
+check(CloudLink("flatscanner://cloud?url=https%3A%2F%2Fa.example&key=\(key)")?.host == "a.example", "посилання на сховище читається")
+check(["https://a.example", "flatscanner://cloud?url=http%3A%2F%2Fa.example&key=\(key)", "flatscanner://cloud?url=https%3A%2F%2Fa.example&key=x"]
+    .allSatisfy { CloudLink($0) == nil }, "небезпечне посилання відхиляється")
+
+// Справжнє сховище з теки cloud/, запущене поруч.
+if let address = ProcessInfo.processInfo.environment["CLOUD_TEST"] {
+    let real = HTTPDrive(CloudLink("flatscanner://cloud?url=\(address)&key=\(key)")!)
+    let phoneFlat = FakeFlat([cloudRoom])
+    var live = CloudSync(drive: real, sendsPhotos: true)
+    try live.run(phoneFlat)
+    let files = try real.list()
+    check(files.count == 6, "справжнє сховище прийняло всі файли: \(files.count)")
+    let old = try real.read(editsPath)
+    var edited = try JSONDecoder().decode(RoomEdits.self, from: old.data)
+    edited.name = "Правка з комп'ютера"
+    _ = try real.write(editsPath, CloudSync.encode(edited), replacing: old.tag)
+    do {
+        _ = try real.write(editsPath, old.data, replacing: old.tag)
+        check(false, "сховище не дає затерти чужу правку")
+    } catch CloudError.changed { check(true, "сховище не дає затерти чужу правку") }
+    try live.run(phoneFlat)
+    check(phoneFlat.rooms[0].name == "Правка з комп'ютера", "правка пройшла через справжнє сховище")
+    try real.erase()
+    check(try real.list().isEmpty, "сховище стирається")
+    let stranger = HTTPDrive(CloudLink("flatscanner://cloud?url=\(address)&key=\(key)x")!)
+    check((try? stranger.list()) == nil, "чужий ключ не підходить")
+}
+
 flat.rooms = []
 try photoSync.run(flat)
 check(drive.files["rooms/l/mesh.bin"] != nil, "видалене на телефоні лишається в хмарі")

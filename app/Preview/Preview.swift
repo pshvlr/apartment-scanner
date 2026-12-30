@@ -8,6 +8,7 @@ import SwiftUI
 @main
 struct PreviewApp: App {
     @StateObject private var store = Demo.store()
+    @StateObject private var cloud = Cloud()
     private let screen = ProcessInfo.processInfo.environment["SCREEN"] ?? "home"
 
     var body: some SwiftUI.Scene {
@@ -19,6 +20,11 @@ struct PreviewApp: App {
                 case "viewer": ViewerScreen(request: ViewRequest(title: "Моя квартира", rooms: store.rooms))
                 case "room": ViewerScreen(request: ViewRequest(title: "Спальня", rooms: [store.rooms.last!])) { _ in }
                 case "plan": PlanScreen()
+                case "cloud": CloudView()
+                case "cloud2": CloudView().onAppear {
+                    cloud.connect(CloudLink("flatscanner://cloud?url=https://flat-cloud.example.workers.dev&key=" + String(repeating: "a", count: 43))!)
+                    cloud.status = .done(Date())
+                }
                 case "wall": PlanScreen(only: "Вітальня", selected: .wall(room: "Вітальня", index: 0))
                 case "door": PlanScreen(only: "Вітальня", selected: Demo.door(store))
                 case "pdf": Canvas { context, size in
@@ -30,6 +36,7 @@ struct PreviewApp: App {
                 }
             }
             .environmentObject(store)
+            .environmentObject(cloud)
             .environment(\.locale, Locale(identifier: "uk"))
             .tint(.blue1)
         }

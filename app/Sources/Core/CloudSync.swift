@@ -15,10 +15,12 @@ enum CloudError: Error, Equatable { case changed }
 /// Квартира на телефоні очима синхронізації.
 protocol LocalFlat: AnyObject {
     var rooms: [Room] { get }
-    var settings: AppSettings { get set }
+    var settings: AppSettings { get }
     func mesh(of room: Room) throws -> Data
     func photo(_ file: String, of room: Room) throws -> Data
-    func apply(_ edits: RoomEdits, to id: String) throws
+    /// Повертають false, якщо людина встигла щось змінити: тоді спробуємо наступного разу.
+    func apply(_ new: AppSettings) -> Bool
+    func apply(_ edits: RoomEdits, to room: Room) -> Bool
 }
 
 /// Що було після останньої вдалої синхронізації. Лежить на телефоні.
@@ -60,15 +62,17 @@ struct CloudSync {
         var remote = try drive.list()
         let base = state.settings, phone = flat.settings
         if let new = try share("settings.json", phone, base, &remote, merge: AppSettings.merge) {
-            if new != phone { flat.settings = new }
-            state.settings = new
+            if new == phone || flat.apply(new) { state.settings = new } else { state.tags["settings.json"] = nil }
+        }
+        // Спершу легкі правки всіх кімнат, потім важкі сітки й фото.
+        for room in flat.rooms {
+            let path = "rooms/\(room.id)/edits.json"
+            if let new = try share(path, room.edits, state.edits[room.id], &remote, merge: RoomEdits.merge) {
+                if new == room.edits || flat.apply(new, to: room) { state.edits[room.id] = new } else { state.tags[path] = nil }
+            }
         }
         for room in flat.rooms {
             let folder = "rooms/\(room.id)/"
-            if let new = try share(folder + "edits.json", room.edits, state.edits[room.id], &remote, merge: RoomEdits.merge) {
-                if new != room.edits { try flat.apply(new, to: room.id) }
-                state.edits[room.id] = new
-            }
             if sendsPhotos {
                 for photo in room.photos where remote[folder + photo.file] == nil {
                     _ = try drive.write(folder + photo.file, flat.photo(photo.file, of: room), replacing: nil)

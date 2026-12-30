@@ -9,11 +9,16 @@
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>ApartmentScanner</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.3</string>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>0.4</string>
+  <key>CFBundleVersion</key><string>4</string>
   <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
   <key>CFBundleIcons</key>
   <dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array></dict></dict>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>ua.flat.scanner</string>
+    <key>CFBundleURLSchemes</key><array><string>flatscanner</string></array>
+  </dict></array>
   <key>DTPlatformName</key><string>iphoneos</string>
   <key>LSRequiresIPhoneOS</key><true/>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>

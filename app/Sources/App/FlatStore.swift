@@ -110,6 +110,15 @@ final class FlatStore: ObservableObject {
         reload()
     }
 
+    /// Правки зі сховища. Не бере їх, якщо кімнату тим часом змінили або дозняли.
+    func take(_ edits: RoomEdits, for old: Room) -> Bool {
+        guard var now = try? Self.read(folder(old.id)), now.edits == old.edits else { return false }
+        now.edits = edits
+        guard (try? write(now)) != nil else { return false }
+        reload()
+        return true
+    }
+
     var newSpace: Int { (rooms.map(\.space).max() ?? -1) + 1 }
 
     /// Місце, у якому найбільше кімнат: до нього додаємо нові.

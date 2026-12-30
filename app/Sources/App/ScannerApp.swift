@@ -11,6 +11,7 @@ struct HomeView: View {
     @State private var deleting: Room?
     @State private var showsOld = false
     @State private var showsPlan = false
+    @State private var showsCloud = false
 
     private var hasLidar: Bool {
         ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification)
@@ -29,6 +30,7 @@ struct HomeView: View {
             .navigationTitle("Моя квартира")
             .toolbar {
                 Menu {
+                    Button("Хмара", systemImage: "icloud") { showsCloud = true }
                     Button("Скани версії 0.1", systemImage: "archivebox") { showsOld = true }
                 } label: {
                     Image(systemName: "ellipsis.circle").accessibilityLabel("Ще")
@@ -51,6 +53,7 @@ struct HomeView: View {
             }
         }
         .sheet(isPresented: $showsOld) { OldScansView() }
+        .sheet(isPresented: $showsCloud) { CloudView() }
         .fullScreenCover(isPresented: $showsPlan) { PlanScreen() }
         .alert("Назва кімнати", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Назва", text: $newName)
