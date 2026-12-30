@@ -148,10 +148,9 @@ async function openApp() {
     show(data, '', info);
     // Фото довго готувати, тож лише коли людина їх попросить.
     if (info.photos.length) later = async () => {
-      later = null; const files = {};
+      later = null;
       try {
-        for (const p of info.photos) { say(`Читаю фото: ${Object.keys(files).length + 1} з ${info.photos.length}`); files[p.file] = new Uint8Array(await get(p.file, 'arrayBuffer')); }
-        await layPhotos(data, info.photos, files, mine); press('tabs', 'tab', 'photo'); setView('orbit');
+        await layPhotos(data, info.photos, p => get(p.file, 'blob'), mine); press('tabs', 'tab', 'photo'); setView('orbit');
       } catch (e) { say('Не вдалося показати фото: ' + e.message); }
     };
   } catch (e) { say('Не вдалося відкрити: ' + e.message); }
@@ -175,7 +174,7 @@ async function openFile(file) {
     }
     if (mine !== job) return;
     show(data, file.name.replace(/\.(zip|glb)$/i, ''), info);
-    if (Object.keys(files).length) await layPhotos(data, info.photos.filter(p => files[p.file]), files, mine);
+    if (Object.keys(files).length) await layPhotos(data, info.photos.filter(p => files[p.file]), async p => new Blob([files[p.file]], { type: 'image/jpeg' }), mine);
   } catch (e) {
     if (mine === job) say('Не вдалося відкрити: ' + e.message);
   }
@@ -325,7 +324,7 @@ function facts(rows) {
  * Для кожного полігона обирає фото, з якого його видно найкраще, і бере текстуру просто з нього.
  * Перекриття перевіряється буфером глибини, намальованим із самої сітки.
  */
-async function layPhotos(data, photos, files, mine) {
+async function layPhotos(data, photos, read, mine) {
   const { positions: P, tris, kinds } = data, n = kinds.length, W = 200;
   const best = new Float32Array(n), pick = new Int32Array(n).fill(-1);
   const count = P.length / 3, X = new Float32Array(count), Y = new Float32Array(count), Z = new Float32Array(count);
@@ -381,36 +380,75 @@ async function layPhotos(data, photos, files, mine) {
 
   const groups = new Map();
   for (let f = 0; f < n; f++) { if (!groups.has(pick[f])) groups.set(pick[f], []); groups.get(pick[f]).push(f); }
-  const used = [...groups.keys()].filter(i => i >= 0);
-  // Усі текстури разом тримаємо приблизно в 130 МБ, щоб сторінка працювала і на телефоні.
-  const width = Math.round(Math.min(1920, Math.sqrt(130e6 / (Math.max(1, used.length) * 4 * 0.75))));
-  const g = new THREE.Group();
-  let done = 0;
+  const g = new THREE.Group(); g.visible = false;
   for (const [i, faces] of groups) {
-    if (i < 0) { g.add(new THREE.Mesh(geometryOf(data, faces), new THREE.MeshBasicMaterial({ color: '#6f8fc4', side: THREE.DoubleSide, clippingPlanes: cuts }))); continue; }
-    say(`Готую текстури: ${++done} з ${used.length}`);
-    const p = views[i], w = Math.min(width, p.width), h = Math.round(w * p.height / p.width);
-    const bitmap = await createImageBitmap(new Blob([files[p.file]], { type: 'image/jpeg' }));
-    if (mine !== job) { bitmap.close(); drop(g); return; }
-    const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
-    canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h); bitmap.close();
-    const map = new THREE.CanvasTexture(canvas); map.colorSpace = THREE.SRGBColorSpace; map.generateMipmaps = false; map.minFilter = THREE.LinearFilter;
-    map.onUpdate = () => { canvas.width = canvas.height = 0; map.onUpdate = null; };
-    const geo = geometryOf(data, faces), q = geo.getAttribute('position'), uv = new Float32Array(q.count * 2), e = p.inv;
-
+    const geo = geometryOf(data, faces), look = { side: THREE.DoubleSide, clippingPlanes: cuts };
+    if (i < 0) { g.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: '#6f8fc4', ...look }))); continue; }
+    const p = views[i], q = geo.getAttribute('position'), uv = new Float32Array(q.count * 2), e = p.inv;
     for (let v = 0; v < q.count; v++) {
       const x = q.getX(v), y = q.getY(v), z = q.getZ(v), d = -(e[2] * x + e[6] * y + e[10] * z + e[14]);
       uv[v * 2] = (p.cx + p.fx * (e[0] * x + e[4] * y + e[8] * z + e[12]) / d) / p.width;
-      uv[v * 2 + 1] = 1 - (p.cy - p.fy * (e[1] * x + e[5] * y + e[9] * z + e[13]) / d) / p.height;
+      uv[v * 2 + 1] = (p.cy - p.fy * (e[1] * x + e[5] * y + e[9] * z + e[13]) / d) / p.height;
     }
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    g.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide, clippingPlanes: cuts })));
+    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: new THREE.Texture(), ...look })); m.userData.photo = p; g.add(m);
   }
-  photoGroup = g; root.add(g);
-  $('look-photo').disabled = false; setLook('photo');
   const bare = (groups.get(-1)?.length || 0) / n;
-  say(bare > 0.05 ? `Без фото лишилося ${nf(bare * 100)}% полігонів, вони сині.` : '');
+  g.userData = { read, mine, note: bare > 0.05 ? `Без фото лишилося ${nf(bare * 100)}% полігонів, вони сині.` : '' };
+  root.add(g);
+  try {
+    if (await paint(g)) { photoGroup = g; $('look-photo').disabled = false; setLook('photo'); }
+  } catch (e) { drop(g); throw e; }
 }
+
+// Усі текстури разом тримаємо приблизно в 130 МБ, щоб сторінка працювала і на телефоні.
+let budget = 130e6, losses = 0, painted = 0;
+
+/**
+ * Вантажить фото у відеопам'ять по одному. Полотно одне на всі: айфон обмежує пам'ять полотен і мовчки робить зайві чорними.
+ * Повертає false, якщо скан закрили.
+ */
+async function paint(g) {
+  try { return await paintAll(g); } finally { painted = performance.now(); }
+}
+
+async function paintAll(g) {
+  const { read, mine, note } = g.userData, all = g.children.filter(m => m.userData.photo), sheet = document.createElement('canvas');
+  const pen = sheet.getContext('2d', { willReadFrequently: true });
+  for (let round = -1; round !== losses;) {
+    round = losses; painted = Infinity;
+    const width = Math.sqrt(budget / (Math.max(1, all.length) * 4 * 0.75));
+    for (let k = 0; k < all.length && round === losses; k++) {
+      say(`Готую текстури: ${k + 1} з ${all.length}`);
+      const { material, userData: { photo: p } } = all[k], w = Math.round(Math.min(width, p.width)), h = Math.round(w * p.height / p.width);
+      const bitmap = await createImageBitmap(await read(p));
+      if (mine !== job) { bitmap.close(); drop(g); return false; }
+      if (sheet.width !== w || sheet.height !== h) { sheet.width = w; sheet.height = h; }
+      pen.drawImage(bitmap, 0, 0, w, h); bitmap.close();
+      const map = new THREE.DataTexture(new Uint8Array(pen.getImageData(0, 0, w, h).data.buffer), w, h);
+      map.colorSpace = THREE.SRGBColorSpace; map.minFilter = map.magFilter = THREE.LinearFilter; map.needsUpdate = true;
+      renderer.initTexture(map);
+      // Фото вже у відеопам'яті, другу копію не тримаємо.
+      map.source.data = { data: null, width: w, height: h }; map.source.dataReady = false;
+      material.map.dispose(); material.map = map;
+    }
+    while (renderer.getContext().isContextLost()) { await new Promise(r => setTimeout(r, 200)); if (mine !== job) { drop(g); return false; } }
+  }
+  sheet.width = sheet.height = 0; say(note);
+  return true;
+}
+
+// Коли телефону бракує пам'яті, він викидає все з відеопам'яті. Модель three.js відновлює сам, а фото треба вкласти наново.
+renderer.domElement.addEventListener('webglcontextlost', () => {
+  losses++;
+  if (performance.now() - painted < 15e3) budget = Math.max(budget / 2, 20e6);
+});
+renderer.domElement.addEventListener('webglcontextrestored', async () => {
+  const g = photoGroup; if (!g || painted === Infinity) return;
+  const was = look === 'photo', tab = () => $('tabs').querySelector('[aria-pressed=true]').dataset.tab;
+  if (was) setLook('solid');
+  try { if (await paint(g) && (was ? look === 'solid' && tab() !== 'plan' : tab() === 'photo')) setLook('photo'); } catch (e) { drop(g); photoGroup = null; $('look-photo').disabled = true; say('Не вдалося показати фото: ' + e.message); }
+});
 
 // ---------- керування ----------
 
@@ -475,7 +513,7 @@ $('tabs').onclick = async e => {
   if (t === 'plan') { setLook('solid'); setView('plan'); if (+$('cut').value > 1.5) setCut(1.2); return; }
   const flat = view === 'plan'; setView('orbit'); if (flat) setCut(+$('cut').max - 0.25);
   if (t === 'poly') return setLook('poly');
-  if (photoGroup) return setLook('photo');
+  if (photoGroup) { if (painted !== Infinity) setLook('photo'); return; }
   if (later) return later();
   if ($('look-photo').disabled && !$('say').textContent) say('У цьому скані немає фото.');
 };
