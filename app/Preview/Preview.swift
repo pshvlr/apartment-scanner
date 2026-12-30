@@ -1,6 +1,7 @@
 import ARKit
 import RealityKit
 import SwiftUI
+import WebKit
 
 // Лише для симулятора: він не має камери й лідара, тож зйомку заміняють вигадані дані.
 // Застосунок для телефона цей файл не містить.
@@ -18,6 +19,13 @@ struct PreviewApp: App {
                 case "prepare": PrepareView(room: nil) { _ in }
                 case "scan", "mirror", "check", "find": ScanView(store: store, room: Demo.kitchen)
                 case "viewer": ViewerScreen(request: ViewRequest(title: "Моя квартира", rooms: store.rooms))
+                // Фото на сітці. У photos2 ще й відбираємо відеопам'ять, як це робить телефон.
+                case "photos", "photos2":
+                    ViewerScreen(request: ViewRequest(title: "Моя квартира", rooms: Demo.withPhotos(store))).onAppear {
+                        Demo.run("document.querySelector('[data-tab=photo]').click()", after: 25)
+                        guard screen == "photos2" else { return }
+                        Demo.run("window.lose = document.querySelector('canvas').getContext('webgl2').getExtension('WEBGL_lose_context'); lose.loseContext(); setTimeout(() => lose.restoreContext(), 1000)", after: 75)
+                    }
                 case "room": ViewerScreen(request: ViewRequest(title: "Спальня", rooms: [store.rooms.last!])) { _ in }
                 case "plan": PlanScreen()
                 case "cloud": CloudView()
@@ -114,6 +122,47 @@ enum Demo {
 
     static func door(_ store: FlatStore) -> FlatPlan.Hit? {
         store.rooms.first { $0.id == "Вітальня" }?.planOpenings.first { $0.kind == .door }.map { .mark(room: "Вітальня", id: $0.id) }
+    }
+
+    /// 240 вигаданих знімків 1440 × 1080: смуги різного кольору, камера обходить кожну кімнату.
+    static func withPhotos(_ store: FlatStore) -> [Room] {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let pictures = (0..<12).compactMap { n in
+            UIGraphicsImageRenderer(size: CGSize(width: 1440, height: 1080), format: format).image { c in
+                for row in 0..<9 {
+                    UIColor(hue: CGFloat(n) / 12, saturation: row % 2 == 0 ? 0.7 : 0.35, brightness: 0.9, alpha: 1).setFill()
+                    c.fill(CGRect(x: 0, y: row * 120, width: 1440, height: 120))
+                }
+            }.jpegData(compressionQuality: 0.8)
+        }
+        return store.rooms.map { room in
+            var room = room
+            let folder = store.folder(room.id).appendingPathComponent("photos")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard let mesh = try? store.mesh(room) else { return room }
+            let xs = mesh.positions.map(\.x), zs = mesh.positions.map(\.z)
+            room.photos = (0..<80).map { i in
+                let file = String(format: "photos/%04d.jpg", i + 1)
+                try? pictures[i % 12].write(to: store.folder(room.id).appendingPathComponent(file))
+                let yaw = Float(i) * 0.7, pitch = Float(i % 5) * 0.25 - 0.8, away = 0.25 + 0.5 * Float(i % 7) / 6
+                let turn = simd_float4x4(simd_quatf(angle: yaw, axis: SIMD3(0, 1, 0)) * simd_quatf(angle: pitch, axis: SIMD3(1, 0, 0)))
+                let t = (0..<3).flatMap { [turn[$0].x, turn[$0].y, turn[$0].z, turn[$0].w] }
+                    + [xs.min()! + (xs.max()! - xs.min()!) * away, 1.5, zs.min()! + (zs.max()! - zs.min()!) * (1 - away), 1]
+                return ScanInfo.Photo(file: file, width: 1440, height: 1080, fx: 1050, fy: 1050, cx: 720, cy: 540, transform: t)
+            }
+            return room
+        }
+    }
+
+    /// Виконує скрипт у відкритому переглядачі.
+    static func run(_ script: String, after seconds: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            func web(_ view: UIView) -> WKWebView? { view as? WKWebView ?? view.subviews.lazy.compactMap(web).first }
+            for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                for window in scene.windows { web(window)?.evaluateJavaScript(script) { _, error in if let error { print("JS", error) } } }
+            }
+        }
     }
 
     static var kitchen: Room { room("Кухня", x: 4, w: 3, d: 3.2, holes: true).0 }
