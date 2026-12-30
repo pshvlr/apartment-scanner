@@ -9,6 +9,8 @@ struct RoomEdits: Codable, Equatable {
     var name: String
     var openings: [Opening]
     var tapes: [Tape]
+    /// Внутрішні кути виступів, які насправді є шафами. Немає у файлах версії 0.5.
+    var fills: [SIMD2<Float>]?
 
     /// Зводить дві копії, що розійшлися від спільної base. Змінене лише в одній береться звідти,
     /// змінене в обох лишається таким, як на телефоні.
@@ -19,6 +21,8 @@ struct RoomEdits: Codable, Equatable {
         guard phone.scannedAt == cloud.scannedAt else { return out }
         out.openings = mergeLists(base?.openings, phone.openings, cloud.openings) { $0.id.uuidString }
         out.tapes = mergeLists(base?.tapes, phone.tapes, cloud.tapes, key: \.key)
+        let fills = mergeLists(base.map { $0.fills ?? [] }, phone.fills ?? [], cloud.fills ?? []) { "\(Int(($0.x * 100).rounded())) \(Int(($0.y * 100).rounded()))" }
+        out.fills = fills.isEmpty ? nil : fills
         return out
     }
 
@@ -42,8 +46,8 @@ extension Tape {
 
 extension Room {
     var edits: RoomEdits {
-        get { RoomEdits(scannedAt: updatedAt, name: name, openings: openings, tapes: tapes ?? []) }
-        set { name = newValue.name; openings = newValue.openings; tapes = newValue.tapes.isEmpty ? nil : newValue.tapes }
+        get { RoomEdits(scannedAt: updatedAt, name: name, openings: openings, tapes: tapes ?? [], fills: fills) }
+        set { name = newValue.name; openings = newValue.openings; tapes = newValue.tapes.isEmpty ? nil : newValue.tapes; fills = newValue.fills }
     }
 }
 

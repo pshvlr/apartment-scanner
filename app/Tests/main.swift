@@ -243,6 +243,57 @@ check(abs(pushed.taped[0].x + 0.5) < 0.001 && abs(pushed.taped[1].x - 4) < 0.001
 let pair = FlatPlan([left, right])
 check(pair.hit(SIMD2(2, 0.1), within: 0.3) == .wall(room: "a", index: 0), "дотик обирає стіну")
 
+// Дві кімнати, зняті з похибкою 1,5° і щілиною 4 см: на плані стіна спільна, а кути прямі.
+do {
+    func shot(_ id: String, _ x0: Float, _ x1: Float, tilt: Float, dx: Float) -> Room {
+        var r = Room(id: id, name: id, space: 0, quality: .low, updatedAt: Date())
+        r.outline = square(x0, x1); r.box = RoomBox(x0: x0, x1: x1, z0: 0, z1: 3); r.angle = tilt
+        r.placement.m[12] = dx
+        return r
+    }
+    func door(_ r: Room, _ wall: Int, _ from: Float, _ to: Float) -> Opening {
+        var o = r.shape.wall(wall)!
+        let whole = o
+        o.a0 = whole.a0 + from; o.a1 = whole.a0 + to; o.kind = .door
+        return o
+    }
+    var a = shot("a", 0, 4, tilt: 0.026, dx: 0), b = shot("b", 4.04, 7, tilt: 0, dx: 0)
+    // Широкий прохід з одного боку і двоє дверей з іншого: справжні двері двоє.
+    a.found = [door(a, 1, 0.3, 2.6)]
+    b.found = [door(b, 3, 0.4, 1.2), door(b, 3, 1.7, 2.5)]
+    let plan = FlatPlan([a, b]), p = plan.shapes[0].points, q = plan.shapes[1].points
+    let isStraight = (p + q).indices.allSatisfy { k in
+        let s = k < 4 ? p : q, d = s[(k + 1) % 4] - s[k % 4]
+        return abs(d.x) < 0.001 || abs(d.y) < 0.001
+    }
+    check(isStraight, "сусідні кімнати стоять рівно")
+    check(abs(q[0].x - p[1].x - 0.1) < 0.005 && plan.solid.count == 1, "стіна між кімнатами спільна: \(q[0].x - p[1].x)")
+    check(plan.shapes.map(\.marks.count) == [0, 2], "двері між кімнатами не подвоюються: \(plan.shapes.map(\.marks.count))")
+    a.setTape(0, length: 4.4)
+    let longer = FlatPlan([a, b])
+    check(abs(longer.shapes[1].points[0].x - longer.shapes[0].points[1].x - 0.1) < 0.01 && abs(longer.shapes[0].length(0) - 4.4) < 0.001,
+        "сусід від'їжджає, коли кімната довша за рулеткою")
+    b.angle = 0.5
+    let slanted = FlatPlan([a, b]).shapes[1].points
+    check(abs(slanted[1].y - slanted[0].y) > 0.5, "справді коса кімната лишається косою")
+    b.angle = .pi / 2 - 0.01
+    let turned = FlatPlan([a, b]).shapes[1].points
+    check(abs(turned[1].x - turned[0].x) < 0.001 && turned[1].y > turned[0].y, "кімната, повернута на чверть, стоїть рівно")
+
+    // Шафа до стелі в кутку.
+    var c = shot("c", 0, 4, tilt: 0.1, dx: 0.3)
+    c.outline = [SIMD2(0, 0), SIMD2(4, 0), SIMD2(4, 2.4), SIMD2(3, 2.4), SIMD2(3, 3), SIMD2(0, 3)]
+    c.walls = [1, 1, 1, 0.2, 1, 1].map { WallState(share: $0) }
+    check(c.notch(atWall: 2) == SIMD2(3, 2.4) && c.notch(atWall: 3) == SIMD2(3, 2.4) && c.notch(atWall: 0) == nil, "виступ у кутку впізнається")
+    c.fills = [SIMD2(3, 2.4)]
+    check(c.points.count == 4 && abs(FlatPlan.signedArea(c.points) - 12) < 0.001, "без шафи кімната прямокутна")
+    check((0..<4).allSatisfy { !c.isMissing($0) }, "стіна за шафою не вважається незнятою")
+    let was = c.corners
+    c.settle()
+    check(c.outline?.count == 6 && zip(c.corners, was).allSatisfy { FlatPlan.long($0 - $1) < 0.002 }, "шафа переживає зсув кімнати")
+    check(try JSONDecoder().decode(RoomEdits.self, from: CloudSync.encode(c.edits)).fills == c.fills, "шафа йде в хмару")
+}
+
 var edited = living
 if let d = edited.planOpenings.first(where: { $0.kind == .door }) {
     var wide = d
@@ -256,7 +307,7 @@ check(edited.add(.window, toWall: long) != nil, "вікно додається �
 
 // Запис версії 0.2 без нових полів.
 var before = try JSONSerialization.jsonObject(with: JSONEncoder().encode(living)) as! [String: Any]
-for key in ["outline", "found", "tapes"] { before[key] = nil }
+for key in ["outline", "found", "tapes", "fills"] { before[key] = nil }
 let legacy = try JSONDecoder().decode(Room.self, from: JSONSerialization.data(withJSONObject: before))
 check(legacy.outline == nil && legacy.points.count == 4 && legacy.corners.count == 4, "кімнати з версії 0.2 читаються")
 

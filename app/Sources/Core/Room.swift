@@ -21,6 +21,8 @@ struct Room: Codable, Identifiable, Equatable {
     var found: [Opening]?
     /// Розміри, вписані рулеткою.
     var tapes: [Tape]?
+    /// Внутрішні кути виступів, які людина назвала шафами. На плані їх немає.
+    var fills: [SIMD2<Float>]?
     /// Позначене людиною: дзеркала, проходи, двері, вікна, а також помилкові знахідки.
     var openings: [Opening] = []
     var plan: [SIMD2<Int16>] = []
@@ -49,13 +51,20 @@ struct Room: Codable, Identifiable, Equatable {
 
     /// Контур в осях кімнати: виміряний, а для старих записів прямокутник.
     var points: [SIMD2<Float>] {
-        if let outline, outline.count >= 4 { return outline }
+        if let outline, outline.count >= 4 { return fills.map { Self.filled(outline, $0).points } ?? outline }
         guard let b = box else { return [] }
         return [SIMD2(b.x0, b.z0), SIMD2(b.x1, b.z0), SIMD2(b.x1, b.z1), SIMD2(b.x0, b.z1)]
     }
 
     /// Стан стіни i. У записах 0.2 порядок був інший, тож там його не показуємо.
-    func isMissing(_ i: Int) -> Bool { outline != nil && walls.indices.contains(i) && walls[i].isMissing }
+    func isMissing(_ i: Int) -> Bool {
+        guard let outline else { return false }
+        let from = Self.filled(outline, fills ?? []).from
+        return from.indices.contains(i) && from[i].allSatisfy { walls.indices.contains($0) && walls[$0].isMissing }
+    }
+
+    /// Напрямок стін у спільній системі координат, уже з урахуванням зсуву.
+    var worldAngle: Float { angle - atan2(-placement.m[2], placement.m[0]) }
 
     var shape: RoomShape {
         var s = RoomShape()
@@ -107,8 +116,9 @@ struct Room: Codable, Identifiable, Equatable {
         angle = i.angle; box = i.box; floor = i.floor
         openings = openings.map { $0.moved(by: placement) }
         found = found?.map { $0.moved(by: placement) }
-        if outline != nil { outline = i.outline }
         func turned(_ q: SIMD2<Float>) -> SIMD2<Float> { shape.local(placement.apply(before.world(q.x, 0, q.y))) }
+        outline = outline?.map(turned)
+        fills = fills?.map(turned)
         tapes = tapes?.map { var t = $0; t.a = turned(t.a); t.b = turned(t.b); return t }
         for k in photos.indices { photos[k].transform = (placement * Placement(m: photos[k].transform)).m }
         anchor = placement * anchor

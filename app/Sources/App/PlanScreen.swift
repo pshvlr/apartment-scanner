@@ -128,6 +128,24 @@ struct PlanScreen: View {
                 Button("Додати двері") { add(.door, shape.room, i) }.buttonStyle(BigButton(kind: .quiet))
                 Button("Додати вікно") { add(.window, shape.room, i) }.buttonStyle(BigButton(kind: .quiet))
             }
+            if let notch = shape.room.notch(atWall: i) {
+                Button("Це шафа, прибрати виступ") {
+                    var room = shape.room
+                    room.fills = (room.fills ?? []) + [notch]
+                    store.update(room)
+                    selected = nil
+                }
+                .fontWeight(.semibold).frame(minHeight: 44).foregroundStyle(Color.blue1)
+            }
+            if shape.room.fills?.isEmpty == false {
+                Button("Повернути виступи зі скану") {
+                    var room = shape.room
+                    room.fills = nil
+                    store.update(room)
+                    selected = nil
+                }
+                .fontWeight(.semibold).frame(minHeight: 44).foregroundStyle(Color.blue1)
+            }
             if isTaped {
                 Button("Повернути розмір зі скану") {
                     var room = shape.room

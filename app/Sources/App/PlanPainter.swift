@@ -50,12 +50,17 @@ struct PlanPainter {
         }
         let rooms = plan.shapes.filter { $0.points.count > 2 }
         if !look.isDark {
+            // Стіни ростуть назовні від кімнат, а між сусідніми кімнатами стіна спільна.
+            c.setFillColor(ink.cgColor); c.setStrokeColor(ink.cgColor)
+            c.setLineWidth(band * 2); c.setLineCap(.butt)
+            for shape in rooms { c.addLines(between: shape.points.map(at)); c.closePath(); c.strokePath() }
+            for wall in plan.solid { c.addLines(between: wall.map(at)); c.closePath(); c.fillPath() }
             for shape in rooms {
                 c.addLines(between: shape.points.map(at)); c.closePath()
                 c.setFillColor(UIColor(Color.pale).cgColor); c.fillPath()
             }
         }
-        for shape in rooms { walls(c, shape) }
+        for shape in rooms { if look.isDark { walls(c, shape) } else { missing(c, shape) } }
         if case .wall = selected { highlight(c, selected) }
         for shape in rooms { for mark in shape.marks { opening(c, mark) } }
         if case .mark = selected { highlight(c, selected) }
@@ -64,6 +69,23 @@ struct PlanPainter {
             if look.showsNames { taken.append(name(shape)) }
             if look.showsSizes { sizes(c, shape, &taken) }
         }
+    }
+
+    /// Товщина стіни на екрані.
+    private var band: CGFloat { max(2, CGFloat(FlatPlan.thickness) * scale) }
+
+    /// Незняті стіни: оранжевий пунктир поверх синього.
+    private func missing(_ c: CGContext, _ shape: FlatPlan.Shape) {
+        for i in shape.points.indices where shape.room.isMissing(i) {
+            let a = at(shape.points[i]), b = at(shape.end(i)), l = max(0.1, hypot(b.x - a.x, b.y - a.y))
+            // Обхід за годинниковою стрілкою, тож назовні (dy, −dx).
+            let o = CGPoint(x: (b.y - a.y) / l * band / 2, y: -(b.x - a.x) / l * band / 2)
+            for (color, dash) in [(UIColor.white, []), (UIColor(Color.warn), [8, 7])] as [(UIColor, [CGFloat])] {
+                c.setStrokeColor(color.cgColor); c.setLineWidth(band); c.setLineCap(.butt); c.setLineDash(phase: 0, lengths: dash)
+                c.move(to: CGPoint(x: a.x + o.x, y: a.y + o.y)); c.addLine(to: CGPoint(x: b.x + o.x, y: b.y + o.y)); c.strokePath()
+            }
+        }
+        c.setLineDash(phase: 0, lengths: [])
     }
 
     private func walls(_ c: CGContext, _ shape: FlatPlan.Shape) {
@@ -79,24 +101,23 @@ struct PlanPainter {
     }
 
     private func opening(_ c: CGContext, _ m: FlatPlan.Mark) {
-        let a = at(m.a), b = at(m.b)
-        c.setLineCap(.butt)
-        c.setStrokeColor(look.isDark ? UIColor(white: 0.1, alpha: 1).cgColor : UIColor.white.cgColor)
-        c.setLineWidth(look.wall + 1)
-        c.move(to: a); c.addLine(to: b); c.strokePath()
-        c.setStrokeColor(ink.cgColor)
-        let l = max(0.1, hypot(b.x - a.x, b.y - a.y)), n = CGPoint(x: -(b.y - a.y) / l, y: (b.x - a.x) / l)
-        let h = look.wall / 2
-        c.setLineWidth(max(0.7, look.wall / 6))
+        let a = at(m.a), b = at(m.b), l = max(0.1, hypot(b.x - a.x, b.y - a.y))
+        // Кінці йдуть за обходом кімнати, тож назовні (dy, −dx).
+        let out = CGPoint(x: (b.y - a.y) / l, y: -(b.x - a.x) / l)
+        let near = look.isDark ? -look.wall / 2 : 0, far = look.isDark ? look.wall / 2 : max(band, CGFloat(m.depth) * scale)
+        func p(_ q: CGPoint, _ d: CGFloat) -> CGPoint { CGPoint(x: q.x + out.x * d, y: q.y + out.y * d) }
+        let line = max(0.7, look.wall / 6)
+        c.setFillColor(look.isDark ? UIColor(white: 0.1, alpha: 1).cgColor : UIColor.white.cgColor)
+        c.addLines(between: [p(a, near - 0.5), p(b, near - 0.5), p(b, far + 0.5), p(a, far + 0.5)]); c.closePath(); c.fillPath()
+        c.setStrokeColor(ink.cgColor); c.setLineCap(.butt); c.setLineWidth(line)
         // Вікно: скло між двома лініями. Двері: лише пороги, бо куди вони відчиняються, застосунок не знає.
-        for side in m.isWindow ? [-h, 0, h] : [] {
-            c.move(to: CGPoint(x: a.x + n.x * side, y: a.y + n.y * side))
-            c.addLine(to: CGPoint(x: b.x + n.x * side, y: b.y + n.y * side))
+        for d in m.isWindow ? [near, (near + far) / 2, far] : [near, far] {
+            if !m.isWindow { c.setLineWidth(max(0.5, line / 2)) }
+            c.move(to: p(a, d)); c.addLine(to: p(b, d))
+            c.strokePath()
         }
-        for p in [a, b] {
-            c.move(to: CGPoint(x: p.x - n.x * h, y: p.y - n.y * h))
-            c.addLine(to: CGPoint(x: p.x + n.x * h, y: p.y + n.y * h))
-        }
+        c.setLineWidth(line)
+        for q in [a, b] { c.move(to: p(q, near)); c.addLine(to: p(q, far)) }
         c.strokePath()
     }
 
@@ -114,14 +135,16 @@ struct PlanPainter {
     }
 
     private func name(_ shape: FlatPlan.Shape) -> CGRect {
-        let p = at(shape.middle)
+        let middle = shape.middle
+        var p = at(middle)
         // У вузькій кімнаті зменшуємо підпис, щоб він не ліз на стіни.
-        let room = CGFloat(shape.width(at: shape.middle)) * scale - look.wall - 4
+        let room = CGFloat(shape.space(at: middle, 0)) * scale - 8, tall = CGFloat(shape.space(at: middle, 1)) * scale - 4
         let full = text(shape.room.name, size: look.font, weight: .semibold, color: ink).size().width
-        let font = max(7, min(look.font, look.font * room / max(1, full)))
+        let font = max(7, min(look.font, look.font * room / max(1, full), tall / 2.3))
         let title = text(shape.room.name, size: font, weight: .semibold, color: ink)
         let area = text(metres(shape.area, digits: 1) + " м²", size: font * 0.85, weight: .regular, color: ink)
         let t = title.size(), s = area.size()
+        p.y += (t.height - s.height) / 2
         title.draw(at: CGPoint(x: p.x - t.width / 2, y: p.y - t.height))
         area.draw(at: CGPoint(x: p.x - s.width / 2, y: p.y))
         return CGRect(x: p.x - max(t.width, s.width) / 2, y: p.y - t.height, width: max(t.width, s.width), height: t.height + s.height)
@@ -168,7 +191,7 @@ struct PlanDrawing: View {
 
     var body: some View {
         Canvas { context, size in
-            let plan = FlatPlan(rooms)
+            let plan = FlatPlan(rooms, joins: !isDark)
             guard !plan.shapes.isEmpty else { return }
             var look = PlanPainter.Look()
             look.showsNames = showsNames; look.isDark = isDark
