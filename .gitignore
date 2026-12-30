@@ -1,3 +1,5 @@
 app/build/
 node_modules/
-viewer/test/out/
+viewer/viewer.html
+cloud/keys.html
+cloud/.wrangler/

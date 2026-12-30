@@ -1,0 +1,27 @@
+name: Build iPhone app
+on:
+  push:
+    paths: ['app/**', 'viewer/**', 'cloud/**', '.github/workflows/build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ipa:
+    # Дві різні машини: коли в GitHub черга на одну, вистачає другої.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: app/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ApartmentScanner-${{ matrix.os }}
+          path: app/build/ApartmentScanner.ipa
+          retention-days: 14
