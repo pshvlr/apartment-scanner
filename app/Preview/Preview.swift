@@ -142,13 +142,20 @@ enum Demo {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             guard let mesh = try? store.mesh(room) else { return room }
             let xs = mesh.positions.map(\.x), zs = mesh.positions.map(\.z)
-            room.photos = (0..<80).map { i in
+            room.photos = (0..<80).map { (i: Int) -> ScanInfo.Photo in
                 let file = String(format: "photos/%04d.jpg", i + 1)
                 try? pictures[i % 12].write(to: store.folder(room.id).appendingPathComponent(file))
-                let yaw = Float(i) * 0.7, pitch = Float(i % 5) * 0.25 - 0.8, away = 0.25 + 0.5 * Float(i % 7) / 6
-                let turn = simd_float4x4(simd_quatf(angle: yaw, axis: SIMD3(0, 1, 0)) * simd_quatf(angle: pitch, axis: SIMD3(1, 0, 0)))
-                let t = (0..<3).flatMap { [turn[$0].x, turn[$0].y, turn[$0].z, turn[$0].w] }
-                    + [xs.min()! + (xs.max()! - xs.min()!) * away, 1.5, zs.min()! + (zs.max()! - zs.min()!) * (1 - away), 1]
+                let yaw: Float = Float(i) * 0.7
+                let pitch: Float = Float(i % 5) * 0.25 - 0.8
+                let away: Float = 0.25 + Float(i % 7) / 12
+                let around = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
+                let down = simd_quatf(angle: pitch, axis: SIMD3<Float>(1, 0, 0))
+                let turn = simd_float4x4(around * down)
+                var t: [Float] = []
+                for k in 0..<3 { t += [turn[k].x, turn[k].y, turn[k].z, turn[k].w] }
+                let x0 = xs.min()!, x1 = xs.max()!, z0 = zs.min()!, z1 = zs.max()!
+                let x: Float = x0 + (x1 - x0) * away, z: Float = z1 - (z1 - z0) * away
+                t += [x, 1.5, z, 1]
                 return ScanInfo.Photo(file: file, width: 1440, height: 1080, fx: 1050, fy: 1050, cx: 720, cy: 540, transform: t)
             }
             return room
