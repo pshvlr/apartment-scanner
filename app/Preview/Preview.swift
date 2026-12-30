@@ -24,7 +24,7 @@ struct PreviewApp: App {
                     ViewerScreen(request: ViewRequest(title: "Моя квартира", rooms: Demo.withPhotos(store))).onAppear {
                         Demo.run("document.querySelector('[data-tab=photo]').click()", after: 25)
                         guard screen == "photos2" else { return }
-                        Demo.run("window.lose = document.querySelector('canvas').getContext('webgl2').getExtension('WEBGL_lose_context'); lose.loseContext(); setTimeout(() => lose.restoreContext(), 1000)", after: 75)
+                        Demo.run("window.lose = document.querySelector('canvas').getContext('webgl2').getExtension('WEBGL_lose_context'); lose.loseContext(); setTimeout(() => lose.restoreContext(), 1000)", after: 130)
                     }
                 case "room": ViewerScreen(request: ViewRequest(title: "Спальня", rooms: [store.rooms.last!])) { _ in }
                 case "plan": PlanScreen()
