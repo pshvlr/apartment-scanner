@@ -99,6 +99,7 @@ partial.append(plate(SIMD3(0, 0, 3), ey, ex, 2.5, 1.5, 1))
 let bad = RoomShape.find(in: partial, eyes: [mid])
 check(bad.walls.filter(\.isMissing).count == 1, "помічено одну незняту стіну: \(bad.walls.map(\.share))")
 check(bad.coverage < 0.95 && bad.gaps.count > 100, "незняті клітинки позначено: \(bad.gaps.count)")
+check(bad.found.allSatisfy { $0.kind != .door }, "незнята стіна не стає дверима")
 let gapsRight = bad.gaps.allSatisfy { let q = $0.point; return abs(-q.x * sin(turn) + q.z * cos(turn) - 3) < 0.05 }
 check(gapsRight, "позначки лежать на незнятій стіні")
 
@@ -226,9 +227,10 @@ check(square && fixed.shapes[0].marks.count == 2, "після рулетки к�
 measured.placement = there
 measured.settle()
 check(abs(FlatPlan([measured]).shapes[0].length(long) - 5.8) < 0.01 && measured.found?.count == 2, "рулетка переживає зсув кімнати")
-measured.take(bent)
+measured = living
+measured.setTape(long, length: 5.8)
 measured.setTape(long, length: nil)
-check((measured.tapes ?? []).allSatisfy { $0.length != 5.8 } || measured.tapes?.count == 1, "розмір зі скану можна повернути")
+check(!measured.isTaped(long) && abs(FlatPlan([measured]).shapes[0].length(long) - 5.6) < 0.03, "розмір зі скану можна повернути")
 
 // Сусід праворуч: стіна має посунутися ліворуч, а не в нього.
 var right = Room(id: "r", name: "Сусідня", space: 0, quality: .low, updatedAt: Date()), left = right

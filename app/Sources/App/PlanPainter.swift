@@ -56,8 +56,9 @@ struct PlanPainter {
             }
         }
         for shape in rooms { walls(c, shape) }
+        if case .wall = selected { highlight(c, selected) }
         for shape in rooms { for mark in shape.marks { opening(c, mark) } }
-        if let selected { highlight(c, selected) }
+        if case .mark = selected { highlight(c, selected) }
         for shape in rooms {
             var taken: [CGRect] = []
             if look.showsNames { taken.append(name(shape)) }
@@ -99,8 +100,8 @@ struct PlanPainter {
         c.strokePath()
     }
 
-    private func highlight(_ c: CGContext, _ hit: FlatPlan.Hit) {
-        guard let (a, b) = plan.ends(hit) else { return }
+    private func highlight(_ c: CGContext, _ hit: FlatPlan.Hit?) {
+        guard let hit, let (a, b) = plan.ends(hit) else { return }
         c.setStrokeColor(UIColor(Color.warn).cgColor)
         c.setLineWidth(look.wall + 4); c.setLineCap(.round)
         c.move(to: at(a)); c.addLine(to: at(b)); c.strokePath()
@@ -114,8 +115,12 @@ struct PlanPainter {
 
     private func name(_ shape: FlatPlan.Shape) -> CGRect {
         let p = at(shape.middle)
-        let title = text(shape.room.name, size: look.font, weight: .semibold, color: ink)
-        let area = text(metres(shape.area, digits: 1) + " м²", size: look.font * 0.85, weight: .regular, color: ink)
+        // У вузькій кімнаті зменшуємо підпис, щоб він не ліз на стіни.
+        let room = CGFloat(shape.width(at: shape.middle)) * scale - look.wall - 4
+        let full = text(shape.room.name, size: look.font, weight: .semibold, color: ink).size().width
+        let font = max(7, min(look.font, look.font * room / max(1, full)))
+        let title = text(shape.room.name, size: font, weight: .semibold, color: ink)
+        let area = text(metres(shape.area, digits: 1) + " м²", size: font * 0.85, weight: .regular, color: ink)
         let t = title.size(), s = area.size()
         title.draw(at: CGPoint(x: p.x - t.width / 2, y: p.y - t.height))
         area.draw(at: CGPoint(x: p.x - s.width / 2, y: p.y))

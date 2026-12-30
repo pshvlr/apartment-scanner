@@ -264,7 +264,7 @@ function show(data, name, info) {
   const known = (info?.rooms || []).filter(x => x.box);
   if (known.length) mesh.angle = known[0].angle;
   if ((info?.rooms || []).length > 1) { mesh.box = null; mesh.base = Math.min(...info.rooms.map(x => x.floor)); }
-  else if (known.length) { const b = known[0].box; mesh.box = { ...b, area: (b.x1 - b.x0) * (b.z1 - b.z0) }; }
+  else if (known.length) { const b = known[0].box; mesh.box = { ...b, corners: known[0].outline, area: areaOf(b, known[0].outline) }; }
   setRooms(known.length > 1 || info?.rooms?.length > 1 ? known : []);
   const n = data.kinds.length, all = Uint32Array.from({ length: n }, (_, i) => i);
   const g = geometryOf(data, all); g.computeVertexNormals();
@@ -276,7 +276,7 @@ function show(data, name, info) {
   wires = new THREE.Mesh(wg, new THREE.MeshBasicMaterial({ color: '#143a7a', wireframe: true, transparent: true, opacity: 0.55, clippingPlanes: cuts }));
   root.add(solid, wires); root.rotation.y = mesh.angle; root.updateMatrixWorld();
   const b = mesh.box;
-  outline.geometry.dispose(); outline.geometry = new THREE.BufferGeometry().setFromPoints((b ? [ring(b)] : rooms.map(x => x.ring)).flatMap(q => q.flatMap((p, i) => [p, q[(i + 1) % 4]])));
+  outline.geometry.dispose(); outline.geometry = new THREE.BufferGeometry().setFromPoints((b ? [ring(b)] : rooms.map(x => x.ring)).flatMap(q => q.flatMap((p, i) => [p, q[(i + 1) % q.length]])));
   $('only').hidden = !b; setOnly(!!b);
   $('name').textContent = name;
   const top = Math.max(0.5, mesh.hi[1] - mesh.base);
@@ -297,15 +297,18 @@ function show(data, name, info) {
   say('');
 }
 
-const ring = b => [[b.x0, b.z0], [b.x1, b.z0], [b.x1, b.z1], [b.x0, b.z1]].map(([x, z]) => new THREE.Vector3(x, mesh.base + 0.02, z));
+// З версії 0.3 скан має справжній контур кімнати, у старіших є лише прямокутник.
+const cornersOf = (b, outline) => outline?.length > 3 ? outline : [[b.x0, b.z0], [b.x1, b.z0], [b.x1, b.z1], [b.x0, b.z1]];
+const areaOf = (b, outline) => Math.abs(cornersOf(b, outline).reduce((s, [x, z], i, all) => { const [u, w] = all[(i + 1) % all.length]; return s + x * w - u * z; }, 0)) / 2;
+const ring = (b, outline = b.corners) => cornersOf(b, outline).map(([x, z]) => new THREE.Vector3(x, mesh.base + 0.02, z));
 /** Кілька кімнат: контур кожної переводимо в осі, у яких стоїть модель, і підписуємо. */
 function setRooms(list) {
   for (const x of rooms) x.tag.remove();
   rooms = list.map(x => {
-    const t = x.angle - mesh.angle, c = Math.cos(t), s = Math.sin(t), q = ring(x.box).map(p => new THREE.Vector3(p.x * c - p.z * s, p.y, p.x * s + p.z * c));
+    const t = x.angle - mesh.angle, c = Math.cos(t), s = Math.sin(t), q = ring(x.box, x.outline).map(p => new THREE.Vector3(p.x * c - p.z * s, p.y, p.x * s + p.z * c));
     const tag = document.createElement('div'), w = x.box.x1 - x.box.x0, d = x.box.z1 - x.box.z0;
-    tag.className = 'tag'; tag.style.textAlign = 'center'; tag.style.whiteSpace = 'pre'; tag.textContent = `${x.name}\n${nf(w, 2)} × ${nf(d, 2)} м`; tag.hidden = true; stage.append(tag);
-    return { tag, ring: q, area: w * d };
+    tag.className = 'tag'; tag.style.textAlign = 'center'; tag.style.whiteSpace = 'pre'; tag.textContent = `${x.name}\n${x.outline?.length > 4 ? nf(areaOf(x.box, x.outline), 1) + ' м²' : `${nf(w, 2)} × ${nf(d, 2)} м`}`; tag.hidden = true; stage.append(tag);
+    return { tag, ring: q, area: areaOf(x.box, x.outline) };
   });
 }
 

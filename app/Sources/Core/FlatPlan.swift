@@ -125,6 +125,17 @@ struct FlatPlan {
             let a = end(i) - points[i], b = end(j) - points[j]
             return abs(a.x * b.y - a.y * b.x) < 0.1 * length(i) * length(j)
         }
+        /// Скільки місця по горизонталі довкола точки.
+        func width(at q: SIMD2<Float>) -> Float {
+            var left: Float = -1e4, right: Float = 1e4
+            for i in points.indices {
+                let a = points[i], b = end(i)
+                guard (a.y > q.y) != (b.y > q.y) else { continue }
+                let x = a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x)
+                if x < q.x { left = max(left, x) } else { right = min(right, x) }
+            }
+            return right - left
+        }
         /// Точка всередині кімнати, найдальша від стін: туди пишемо назву.
         var middle: SIMD2<Float> {
             let xs = points.map(\.x), ys = points.map(\.y)

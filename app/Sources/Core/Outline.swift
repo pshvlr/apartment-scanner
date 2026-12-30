@@ -321,13 +321,15 @@ struct Outline {
                 }
             }
             cover = cover.closed(1)
+            // Над дверима є стіна. Де її немає, там просто ще не знято або шафа з дзеркалом.
+            func hasLintel(_ d: Range<Int>) -> Bool { d.reduce(Float(0)) { $0 + share(cover, $1, 2.1, 2.3) } > 0.22 * Float(d.count) }
             func share(_ g: Grid, _ i: Int, _ y0: Float, _ y1: Float) -> Float {
                 let r = Int(y0 / s)..<Int(y1 / s)
                 return Float(r.filter { g[i, $0] }.count) / Float(r.count)
             }
             var doors = runs((0..<columns).map { ground[$0] && share(cover, $0, 0.3, 1.8) < 0.35 }, 2)
                 + runs((0..<columns).map { share(door, $0, 0.3, 1.8) > 0.4 }, 2)
-            doors = doors.filter { let l = Float($0.count) * s; return l >= 0.5 && l <= 2.4 }
+            doors = doors.filter { let l = Float($0.count) * s; return l >= 0.5 && l <= 2.4 && hasLintel($0) }
                 .sorted { $0.lowerBound < $1.lowerBound }
             var joined: [Range<Int>] = []
             for d in doors {
