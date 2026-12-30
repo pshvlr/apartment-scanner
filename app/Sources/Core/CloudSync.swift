@@ -46,6 +46,8 @@ struct CloudSync {
     private(set) var state: SyncState
     /// Файли з хмари, які не вдалося прочитати. Їх не перезаписуємо.
     private(set) var damaged: [String] = []
+    /// Скільки файлів уже готово і скільки всього. Викликається з потоку синхронізації.
+    var onProgress: ((Int, Int) -> Void)?
 
     init(drive: CloudDrive, state: SyncState = .init(), sendsPhotos: Bool = false) {
         self.drive = drive; self.state = state; self.sendsPhotos = sendsPhotos
@@ -60,29 +62,44 @@ struct CloudSync {
     mutating func run(_ flat: LocalFlat) throws {
         damaged = []
         var remote = try drive.list()
+        let rooms = flat.rooms
+        let photos = !sendsPhotos ? 0 : rooms.reduce(0) { sum, room in
+            sum + room.photos.filter { remote["rooms/\(room.id)/\($0.file)"] == nil }.count
+        }
+        let total = 2 + rooms.count * 3 + photos
+        var done = 0
+        let report = onProgress
+        func step() { done += 1; report?(done, total) }
+        report?(0, total)
         let base = state.settings, phone = flat.settings
         if let new = try share("settings.json", phone, base, &remote, merge: AppSettings.merge) {
             if new == phone || flat.apply(new) { state.settings = new } else { state.tags["settings.json"] = nil }
         }
+        step()
         // Спершу легкі правки всіх кімнат, потім важкі сітки й фото.
-        for room in flat.rooms {
+        for room in rooms {
             let path = "rooms/\(room.id)/edits.json"
             if let new = try share(path, room.edits, state.edits[room.id], &remote, merge: RoomEdits.merge) {
                 if new == room.edits || flat.apply(new, to: room) { state.edits[room.id] = new } else { state.tags[path] = nil }
             }
+            step()
         }
-        for room in flat.rooms {
+        for room in rooms {
             let folder = "rooms/\(room.id)/"
             if sendsPhotos {
                 for photo in room.photos where remote[folder + photo.file] == nil {
                     _ = try drive.write(folder + photo.file, flat.photo(photo.file, of: room), replacing: nil)
+                    step()
                 }
             }
             try send(folder + "mesh.bin", flat.mesh(of: room), remote)
+            step()
             // Останнім, щоб room.json завжди описував сітку, яка вже на місці.
             try send(folder + "room.json", Self.encode(room), remote)
+            step()
         }
         try send("flat.json", Self.encode(Index(rooms: flat.rooms.map { .init(id: $0.id, name: $0.name) })), remote)
+        step()
     }
 
     /// Файл, який правлять обидві сторони. Повертає спільну версію або nil, якщо хмарна зіпсована.

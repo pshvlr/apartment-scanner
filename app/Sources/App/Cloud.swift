@@ -7,6 +7,10 @@ final class Cloud: ObservableObject {
 
     @Published private(set) var link: CloudLink?
     @Published var status: Status = .idle
+    /// Готово файлів і всього, поки йде синхронізація.
+    @Published var progress: (done: Int, total: Int)?
+    var startedAt = Date()
+    var isSlow: Bool { Date().timeIntervalSince(startedAt) > 2 }
     @Published private(set) var damaged: [String] = []
     /// Посилання, яке відкрили камерою, але ще не підтвердили.
     @Published var offered: CloudLink?
@@ -41,11 +45,13 @@ final class Cloud: ObservableObject {
         guard let link, let store else { return }
         if status == .working { again = true; return }
         status = .working
+        startedAt = Date()
         let snapshot = Snapshot(store), photos = sendsPhotos, file = stateFile
         queue.async {
             let saved = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(SyncState.self, from: $0) }
             let drive = HTTPDrive(link)
             var sync = CloudSync(drive: drive, state: saved ?? SyncState(), sendsPhotos: photos)
+            sync.onProgress = { done, total in DispatchQueue.main.async { self.progress = (done, total) } }
             var result = Status.done(Date())
             do { try sync.run(snapshot) } catch CloudError.changed {
                 result = .failed("Файли у сховищі саме змінювалися. Спробуйте ще раз.")
@@ -55,6 +61,7 @@ final class Cloud: ObservableObject {
             try? CloudSync.encode(sync.state).write(to: file, options: .atomic)
             DispatchQueue.main.async { [self] in
                 damaged = sync.damaged
+                progress = nil
                 status = self.link == link ? result : .idle
                 if again { again = false; self.sync() }
             }
@@ -140,6 +147,24 @@ private final class Snapshot: LocalFlat {
     }
 }
 
+/// Смужка й лічильник. Поки кількість файлів невідома, крутиться коліщатко.
+struct CloudProgress: View {
+    let progress: (done: Int, total: Int)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let progress {
+                ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
+                Text("Синхронізую: \(progress.done) із \(progress.total) файлів").monospacedDigit()
+                Text("Не закривайте застосунок. Якщо перервати, наступного разу продовжить із цього місця.")
+                    .font(.subheadline).foregroundStyle(Color.quiet)
+            } else {
+                HStack(spacing: 10) { ProgressView(); Text("З'єднуюся зі сховищем…") }
+            }
+        }
+    }
+}
+
 struct CloudView: View {
     @EnvironmentObject private var cloud: Cloud
     @Environment(\.dismiss) private var dismiss
@@ -211,7 +236,7 @@ struct CloudView: View {
     @ViewBuilder private var statusText: some View {
         switch cloud.status {
         case .idle: EmptyView()
-        case .working: Label("Синхронізую…", systemImage: "arrow.triangle.2.circlepath")
+        case .working: CloudProgress(progress: cloud.progress)
         case .done(let date):
             Label("Оновлено о \(date.formatted(date: .omitted, time: .shortened))", systemImage: "checkmark.circle")
         case .failed(let text): Label(text, systemImage: "exclamationmark.triangle").foregroundStyle(.red)

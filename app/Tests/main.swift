@@ -367,7 +367,10 @@ if let address = ProcessInfo.processInfo.environment["CLOUD_TEST"] {
     let real = HTTPDrive(CloudLink("flatscanner://cloud?url=\(address)&key=\(key)")!)
     let phoneFlat = FakeFlat([cloudRoom])
     var live = CloudSync(drive: real, sendsPhotos: true)
+    var steps: [Int] = [], total = 0
+    live.onProgress = { steps.append($0); total = $1 }
     try live.run(phoneFlat)
+    check(steps == Array(0...total) && total == 6, "прогрес рахує кожен файл: \(steps) із \(total)")
     let files = try real.list()
     check(files.count == 6, "справжнє сховище прийняло всі файли: \(files.count)")
     let old = try real.read(editsPath)

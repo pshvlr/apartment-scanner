@@ -3,6 +3,7 @@ import SwiftUI
 
 struct HomeView: View {
     @EnvironmentObject private var store: FlatStore
+    @EnvironmentObject private var cloud: Cloud
     @State private var preparing: PrepareRequest?
     @State private var scanning: Room?
     @State private var viewing: ViewRequest?
@@ -21,6 +22,16 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    // Кілька файлів ідуть за мить, тож смужку показуємо лише тоді, коли це триває.
+                    if cloud.status == .working, let progress = cloud.progress, cloud.isSlow {
+                        CloudProgress(progress: progress)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 16))
+                    } else if case .failed(let text) = cloud.status, cloud.link != nil {
+                        Button { showsCloud = true } label: {
+                            Label("Хмара: \(text)", systemImage: "exclamationmark.triangle").font(.subheadline)
+                        }
+                    }
                     if store.rooms.isEmpty { empty } else { flat }
                 }
                 .padding(20)

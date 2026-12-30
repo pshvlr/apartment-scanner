@@ -32,6 +32,13 @@ struct PreviewApp: App {
                     context.scaleBy(x: k, y: k)
                     context.withCGContext { PlanPDF.draw($0, CGRect(x: 0, y: 0, width: 842, height: 595), store.rooms) }
                 }
+                case "cloud3": CloudView().onAppear {
+                    cloud.connect(CloudLink("flatscanner://cloud?url=https://flat-cloud.example.workers.dev&key=" + String(repeating: "a", count: 43))!)
+                    cloud.status = .working; cloud.progress = (120, 255)
+                }
+                case "home2": HomeView().onAppear {
+                    cloud.startedAt = .distantPast; cloud.status = .working; cloud.progress = (120, 255)
+                }
                 default: HomeView()
                 }
             }
