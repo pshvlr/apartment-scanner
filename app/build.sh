@@ -11,8 +11,9 @@ xcrun --sdk macosx swiftc -swift-version 5 Sources/Core/*.swift Tests/main.swift
 (cd ../cloud && npm ci --silent && npm test && exec node local.mjs 8799) >build/cloud.log 2>&1 &
 CLOUD=$!
 trap 'kill $CLOUD 2>/dev/null || true' EXIT
-for _ in $(seq 60); do grep -q Готово build/cloud.log && break; sleep 2; done
-grep -E '^(ok|not ok|Готово)' build/cloud.log || { cat build/cloud.log; exit 1; }
+for _ in $(seq 60); do grep -q Готово build/cloud.log && break; kill -0 $CLOUD 2>/dev/null || break; sleep 2; done
+grep -q Готово build/cloud.log || { cat build/cloud.log; exit 1; }
+grep -E '^(ok|Готово)' build/cloud.log
 CLOUD_TEST=http://127.0.0.1:8799 build/tests
 
 echo "== Переглядач"
