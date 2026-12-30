@@ -347,7 +347,7 @@ let odd = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"quality":"ul
 check(odd.quality == .medium && odd.maxPhotos == 1000 && odd.closest == 0.6 && odd.roomNames.count == 8, "дивні налаштування не ламають застосунок")
 
 // Людина саме щось змінювала, коли прийшла правка з хмари.
-drive.edit(editsPath) { (e: inout RoomEdits) in e = flat.rooms[0].edits }
+drive.put(editsPath, try CloudSync.encode(flat.rooms[0].edits))
 try photoSync.run(flat)
 drive.edit(editsPath) { (e: inout RoomEdits) in e.name = "Пізніше" }
 flat.busy = true
