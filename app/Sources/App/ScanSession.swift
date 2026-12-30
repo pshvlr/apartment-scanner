@@ -46,7 +46,6 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
         var anchor: ARAnchor
     }
 
-    private static let maxPhotos = 400
 
     private let store: FlatStore
     private let imageQueue = DispatchQueue(label: "photos", qos: .userInitiated)
@@ -236,7 +235,7 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
 
         // Під час швидкого руху фото буде змазане.
         guard speed.move < 0.6, speed.turn < 0.7, !isMarkingMirror else { return }
-        guard shots.count < Self.maxPhotos, pendingPhotos < 3 else { return }
+        guard shots.count < store.settings.maxPhotos, pendingPhotos < 3 else { return }
         let isNewView = shots.allSatisfy { shot in
             let d = Self.difference(shot.anchor.transform, now)
             return d.distance > room.quality.photoDistance || d.angle > room.quality.photoAngle
@@ -333,11 +332,11 @@ final class ScanSession: NSObject, ObservableObject, ARSessionDelegate {
     ) -> Hint? {
         if speed.move > 1 || speed.turn > 1.3 { return .tooFast }
         if let depth {
-            if depth.distance < 0.6 { return .tooClose }
-            if depth.distance < 2.5, depth.angle > 65 * .pi / 180 { return .tooSteep }
+            if depth.distance < store.settings.closest { return .tooClose }
+            if depth.distance < 2.5, depth.angle > store.settings.steepest * .pi / 180 { return .tooSteep }
         }
         // Спершу даємо людині просто пройтися кімнатою.
-        guard let start = roomStart, time - start > 20 else { return nil }
+        guard let start = roomStart, time - start > store.settings.quietSeconds else { return nil }
         let open = gaps.filter { missing.contains($0.wall) }
         if !open.isEmpty {
             // Ведемо до найбільшої незнятої стіни.

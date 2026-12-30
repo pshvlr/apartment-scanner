@@ -260,6 +260,89 @@ for key in ["outline", "found", "tapes"] { before[key] = nil }
 let legacy = try JSONDecoder().decode(Room.self, from: JSONSerialization.data(withJSONObject: before))
 check(legacy.outline == nil && legacy.points.count == 4 && legacy.corners.count == 4, "кімнати з версії 0.2 читаються")
 
+// MARK: Хмара
+
+final class FakeDrive: CloudDrive {
+    var files: [String: (data: Data, tag: Int)] = [:], writes: [String] = [], count = 0
+    var beforeWrite: ((FakeDrive) -> Void)?
+    func list() -> [String: String] { files.mapValues { String($0.tag) } }
+    func read(_ path: String) throws -> (data: Data, tag: String) { (files[path]!.data, String(files[path]!.tag)) }
+    func put(_ path: String, _ data: Data) { count += 1; files[path] = (data, count) }
+    func write(_ path: String, _ data: Data, replacing tag: String?) throws -> String {
+        if let hook = beforeWrite { beforeWrite = nil; hook(self) }
+        guard files[path].map({ String($0.tag) }) == tag else { throw CloudError.changed }
+        put(path, data); writes.append(path)
+        return String(count)
+    }
+    func edit<T: Codable>(_ path: String, _ change: (inout T) -> Void) {
+        var v = try! JSONDecoder().decode(T.self, from: files[path]!.data)
+        change(&v); put(path, try! CloudSync.encode(v))
+    }
+}
+final class FakeFlat: LocalFlat {
+    var rooms: [Room], settings = AppSettings()
+    init(_ rooms: [Room]) { self.rooms = rooms }
+    func mesh(of room: Room) -> Data { Data([1, 2, 3]) }
+    func photo(_ file: String, of room: Room) -> Data { Data([9]) }
+    func apply(_ edits: RoomEdits, to id: String) { for i in rooms.indices where rooms[i].id == id { rooms[i].edits = edits } }
+}
+let drive = FakeDrive()
+var cloudRoom = living
+cloudRoom.photos = [.init(file: "photos/a.jpg", width: 1, height: 1, fx: 1, fy: 1, cx: 0, cy: 0, transform: Placement.identity.m)]
+let flat = FakeFlat([cloudRoom])
+let editsPath = "rooms/l/edits.json"
+var sync = CloudSync(drive: drive)
+try sync.run(flat)
+check(Set(drive.files.keys) == ["settings.json", "flat.json", editsPath, "rooms/l/room.json", "rooms/l/mesh.bin"], "у хмарі всі файли, але без фото")
+drive.writes = []
+try sync.run(flat)
+check(drive.writes.isEmpty, "без змін нічого не надсилається")
+
+// Claude міняє в хмарі назву й додає двері, а людина тим часом вписує рулетку.
+let cloudDoor = Opening(nx: 1, nz: 0, offset: 0, a0: 1, a1: 1.8, y0: 0, y1: 2, isMirror: false, kind: .door)
+drive.edit(editsPath) { (e: inout RoomEdits) in e.name = "Велика кімната"; e.openings.append(cloudDoor) }
+flat.rooms[0].setTape(long, length: 5.7)
+try sync.run(flat)
+check(flat.rooms[0].name == "Велика кімната" && flat.rooms[0].openings.contains(cloudDoor), "правки з хмари дійшли до телефона")
+let inCloud = try JSONDecoder().decode(RoomEdits.self, from: drive.files[editsPath]!.data)
+check(inCloud == flat.rooms[0].edits && inCloud.tapes.first?.length == 5.7, "рулетка з телефона дійшла до хмари")
+
+drive.edit(editsPath) { (e: inout RoomEdits) in e.openings.removeAll(); e.name = "З хмари" }
+flat.rooms[0].name = "З телефона"
+try sync.run(flat)
+check(flat.rooms[0].openings.isEmpty && flat.rooms[0].name == "З телефона", "прибране не повертається, спірне лишається з телефона")
+
+// Файл змінили саме під час запису.
+flat.rooms[0].name = "Вітальня"
+drive.beforeWrite = { d in d.edit(editsPath) { (e: inout RoomEdits) in e.openings.append(cloudDoor) } }
+try sync.run(flat)
+let raced = try JSONDecoder().decode(RoomEdits.self, from: drive.files[editsPath]!.data)
+check(raced.name == "Вітальня" && raced.openings == [cloudDoor] && flat.rooms[0].openings == [cloudDoor], "одночасні правки не губляться")
+
+// Нова зйомка: старі координати з хмари вже не годяться.
+drive.edit(editsPath) { (e: inout RoomEdits) in e.openings.append(Opening(nx: 0, nz: 1, offset: 0, a0: 0, a1: 1, y0: 0, y1: 2, isMirror: false, kind: .door)) }
+flat.rooms[0].updatedAt = Date(timeIntervalSinceReferenceDate: 5)
+try sync.run(flat)
+check(flat.rooms[0].openings == [cloudDoor], "правки до старого скану не псують новий")
+
+let broken = Data("{ помилка".utf8)
+drive.put(editsPath, broken)
+flat.rooms[0].name = "Інша"
+try sync.run(flat)
+check(sync.damaged == [editsPath] && drive.files[editsPath]!.data == broken && flat.rooms[0].name == "Інша", "зіпсований файл не чіпає телефон і не затирається")
+
+flat.settings.quality = .high
+drive.edit("settings.json") { (s: inout AppSettings) in s.closest = 0.8; s.roomNames = ["Кабінет"] }
+var photoSync = CloudSync(drive: drive, state: sync.state, sendsPhotos: true)
+try photoSync.run(flat)
+check(flat.settings.quality == .high && flat.settings.closest == 0.8 && flat.settings.roomNames == ["Кабінет"], "налаштування зводяться по одному")
+check(drive.files["rooms/l/photos/a.jpg"] != nil, "фото йдуть лише з дозволу")
+let odd = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"quality":"ultra","maxPhotos":99999,"closest":"x","roomNames":[" "]}"#.utf8))
+check(odd.quality == .medium && odd.maxPhotos == 1000 && odd.closest == 0.6 && odd.roomNames.count == 8, "дивні налаштування не ламають застосунок")
+flat.rooms = []
+try photoSync.run(flat)
+check(drive.files["rooms/l/mesh.bin"] != nil, "видалене на телефоні лишається в хмарі")
+
 // Підказки. Дивимося вздовж −Z: праворуч +X.
 let ahead = SIMD2<Float>(0, -1)
 check(Hint.direction(from: .zero, forward: ahead, to: SIMD2(3, 0)) == .turnRight, "праворуч")

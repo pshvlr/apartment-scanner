@@ -290,7 +290,7 @@ private struct NextRoomView: View {
         .foregroundStyle(Color.ink)
         .padding(20)
         .background(Color.paper.ignoresSafeArea())
-        .onAppear { name = PrepareView.names.first { !store.rooms.map(\.name).contains($0) } ?? "Кімната" }
+        .onAppear { name = store.settings.roomNames.first { !store.rooms.map(\.name).contains($0) } ?? "Кімната" }
     }
 }
 

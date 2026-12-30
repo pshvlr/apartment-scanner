@@ -171,10 +171,7 @@ struct PrepareView: View {
 
     @EnvironmentObject private var store: FlatStore
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("quality") private var quality: Quality = .medium
     @State private var name = ""
-
-    static let names = ["Кухня", "Спальня", "Вітальня", "Коридор", "Ванна", "Туалет", "Дитяча", "Балкон"]
 
     var body: some View {
         NavigationStack {
@@ -192,11 +189,11 @@ struct PrepareView: View {
                     }
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Якість").fontWeight(.semibold)
-                        Picker("Якість", selection: $quality) {
+                        Picker("Якість", selection: $store.settings.quality) {
                             ForEach(Quality.allCases) { Text($0.title).tag($0) }
                         }
                         .pickerStyle(.segmented)
-                        Text(quality.details).font(.subheadline).foregroundStyle(Color.quiet)
+                        Text(store.settings.quality.details).font(.subheadline).foregroundStyle(Color.quiet)
                     }
                 }
                 .padding(20)
@@ -208,10 +205,10 @@ struct PrepareView: View {
             .safeAreaInset(edge: .bottom) {
                 Button("Почати зйомку") {
                     if var room {
-                        room.quality = quality
+                        room.quality = store.settings.quality
                         start(room)
                     } else {
-                        start(.fresh(name, quality, space: store.mainSpace ?? 0))
+                        start(.fresh(name, store.settings.quality, space: store.mainSpace ?? 0))
                     }
                 }
                 .buttonStyle(BigButton())
@@ -221,7 +218,7 @@ struct PrepareView: View {
             }
         }
         .onAppear {
-            if name.isEmpty { name = Self.names.first { !store.rooms.map(\.name).contains($0) } ?? "Кімната" }
+            if name.isEmpty { name = store.settings.roomNames.first { !store.rooms.map(\.name).contains($0) } ?? "Кімната" }
         }
     }
 
@@ -249,12 +246,13 @@ extension Room {
 struct RoomNamePicker: View {
     @Binding var name: String
     var taken: [String]
+    @EnvironmentObject private var store: FlatStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Яка це кімната?").fontWeight(.semibold)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
-                ForEach(PrepareView.names.filter { !taken.contains($0) }, id: \.self) { option in
+                ForEach(store.settings.roomNames.filter { !taken.contains($0) }, id: \.self) { option in
                     Button(option) { name = option }
                         .font(.subheadline.weight(.medium))
                         .frame(maxWidth: .infinity, minHeight: 44)

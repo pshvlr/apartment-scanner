@@ -16,7 +16,6 @@ struct ViewerScreen: View {
 
     @EnvironmentObject private var store: FlatStore
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("quality") private var savedQuality: Quality = .medium
     @State private var quality: Quality = .medium
     @State private var folder: URL?
     @State private var problem: String?
@@ -64,7 +63,7 @@ struct ViewerScreen: View {
             }
             .tint(.white)
         }
-        .onAppear { quality = savedQuality; if request.zip == nil { prepare() } }
+        .onAppear { quality = store.settings.quality; if request.zip == nil { prepare() } }
         .onChange(of: quality) { if folder != nil { prepare() } }
         .onDisappear { if let folder { try? FileManager.default.removeItem(at: folder) } }
         .sheet(item: $shared) { ShareSheet(url: $0.url) }

@@ -3,12 +3,24 @@ import Foundation
 /// Квартира на диску: Application Support/flat/rooms/<id>/{room.json, mesh.bin, photos/}.
 final class FlatStore: ObservableObject {
     @Published private(set) var rooms: [Room] = []
+    @Published var settings: AppSettings {
+        didSet { if settings != oldValue { try? CloudSync.encode(settings).write(to: settingsFile, options: .atomic) } }
+    }
 
     private let root: URL
+    private var settingsFile: URL { root.appendingPathComponent("settings.json") }
 
     init() {
         root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("flat")
+        if let data = try? Data(contentsOf: root.appendingPathComponent("settings.json")),
+            let saved = try? JSONDecoder().decode(AppSettings.self, from: data) {
+            settings = saved
+        } else {
+            settings = AppSettings()
+            // До версії 0.4 тут була лише якість.
+            if let old = UserDefaults.standard.string(forKey: "quality").flatMap(Quality.init) { settings.quality = old }
+        }
         try? FileManager.default.createDirectory(
             at: root.appendingPathComponent("rooms"), withIntermediateDirectories: true)
         reload()
